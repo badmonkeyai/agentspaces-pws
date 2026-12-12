@@ -1,0 +1,25 @@
+{
+  "session_id": "thr_123",
+  "transcript_path": null,
+  "cwd": "/workspace",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-5-codex",
+  "permission_mode": "default",
+  "turn_id": "turn-7",
+  "tool_name": "update_plan",
+  "tool_use_id": "call_2",
+  "tool_input": {
+    "explanation": "Retry first, then backoff",
+    "plan": [
+      {
+        "step": "Write a failing test",
+        "status": "completed"
+      },
+      {
+        "step": "Add backoff",
+        "status": "in_progress"
+      }
+    ]
+  },
+  "tool_response": "Plan updated"
+}

@@ -112,10 +112,74 @@ function short(id) {
   return s.length > 14 ? s.slice(0, 6) + "…" + s.slice(-6) : s;
 }
 
+// What a coding harness is called in a line ("claude: ..."), and in a heading.
+const HARNESS = { "claude-code": "claude", codex: "codex", antigravity: "antigravity", grok: "grok", cli: "cli", mcp: "mcp" };
+const HARNESS_TITLE = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", grok: "Grok", cli: "CLI" };
+
+// An agent's local name (the part after its peer id), or "" for a peer writing as itself.
+function localOf(id) {
+  const s = String(id || "");
+  if (s.includes("/")) return s.slice(s.indexOf("/") + 1);
+  return s.startsWith("harness-") ? s : "";
+}
+
+// Who wrote it, as a person reads it: "claude" or "codex" for a coding session's agent
+// (harness-claude-code-31e10ec4), the harness a record names when it names one, the agent's own name
+// otherwise, and "peer zFfQg1…" for a peer writing as itself.
+function who(id, harness) {
+  if (harness && HARNESS[harness]) return HARNESS[harness];
+  const local = localOf(id);
+  if (!local) return id ? "peer " + short(id) : "";
+  const m = /^harness-(claude-code|codex|antigravity|grok|cli|mcp|[a-z]+?)-(.+)$/.exec(local);
+  if (m) return HARNESS[m[1]] || m[1];
+  return local.length > 24 ? short(local) : local;
+}
+
+// The session a coding session's agent belongs to (its id's tail), for the detail line.
+function sessionOf(id) {
+  const m = /^harness-(?:claude-code|[a-z]+?)-(.+)$/.exec(localOf(id));
+  return m ? m[1] : "";
+}
+
+// A name with the full id on hover and for screen readers' detail.
+function person(id, harness) {
+  return h("span", { class: "who", title: id || "" }, who(id, harness));
+}
+
 function when(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   return isNaN(d) ? String(iso) : d.toLocaleString();
+}
+
+function ago(iso) {
+  const t = Date.parse(iso || "");
+  if (isNaN(t)) return "";
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 60) return s + " s ago";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " d ago";
+}
+
+// A time to come as "in 4 min", with the full date on hover.
+function until(iso) {
+  const t = Date.parse(iso || "");
+  if (isNaN(t)) return "";
+  const s = Math.round((t - Date.now()) / 1000);
+  const text = s <= 0 ? "expired" : s < 60 ? "in " + s + " s" : s < 3600 ? "in " + Math.round(s / 60) + " min"
+    : s < 86400 ? "in " + Math.round(s / 3600) + " h" : "in " + Math.round(s / 86400) + " d";
+  return h("time", { datetime: iso, title: when(iso) }, text);
+}
+
+// A time as "4 min ago", with the full date on hover.
+function age(iso) {
+  return h("time", { datetime: iso || "", title: when(iso) }, ago(iso));
+}
+
+// A task's or review's state as a chip: open, claimed, progress, completed, failed, approve, changes, comment.
+function statusChip(status, extra) {
+  return h("span", { class: "chip st-" + String(status || "").replace(/[^a-z]/g, "") }, status + (extra ? " " + extra : ""));
 }
 
 function bytes(n) {
@@ -125,9 +189,10 @@ function bytes(n) {
   return (n / 1024 / 1024).toFixed(1) + " MiB";
 }
 
+// A type's short name: aspace:harness/Note@1 is Note, ai.badmonkey.x.SharedFile#v1 is SharedFile.
 function typeName(t) {
-  const s = String(t || "").split("#")[0];
-  return s.slice(Math.max(s.lastIndexOf("."), s.lastIndexOf("$")) + 1) || s;
+  const s = String(t || "").split("#")[0].replace(/@\d+$/, "");
+  return s.slice(Math.max(s.lastIndexOf("."), s.lastIndexOf("$"), s.lastIndexOf("/")) + 1) || s;
 }
 
 function copyButton(text, label = "Copy") {
@@ -140,6 +205,22 @@ function table(headers, rows, caption) {
   return h("table", {}, caption ? h("caption", { class: "muted" }, caption) : null,
     h("thead", {}, h("tr", {}, headers.map(([label, cls]) => h("th", { scope: "col", class: cls }, label)))),
     h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: headers.length, class: "muted" }, "Nothing yet."))));
+}
+
+// The log's lines, 100 at a time: a busy day has thousands, more than anyone reads at once.
+function logTable(lines, shown = 100) {
+  const row = (l) => h("tr", {},
+    h("td", { class: "when" }, h("time", { datetime: l.t, title: when(l.t) }, new Date(l.t).toLocaleTimeString())),
+    h("td", {}, h("span", { class: "chip" }, l.kind)), h("td", {}, l.summary,
+      l.type ? h("span", { class: "muted" }, " · " + typeName(l.type)) : null,
+      l.bytes ? h("span", { class: "muted" }, " · " + bytes(Number(l.bytes))) : null),
+    h("td", {}, l.actor ? person(l.actor) : ""));
+  const wrap = h("div", {}, table([["Time"], ["Kind"], ["What"], ["Who"]], lines.slice(0, shown).map(row)));
+  if (lines.length > shown) {
+    wrap.append(h("div", { class: "row" }, h("span", { class: "muted" }, "Showing " + shown + " of " + lines.length + " lines."),
+      h("button", { type: "button", class: "quiet", on: { click: () => wrap.replaceWith(logTable(lines, shown + 100)) } }, "Show 100 more")));
+  }
+  return wrap;
 }
 
 function admissionPill(a) {
@@ -279,40 +360,130 @@ const pages = {
     const { key, picker, groups } = await groupPicker(q, "/spaces");
     if (!key) return [h("h1", {}, "Spaces"), h("p", { class: "muted" }, "No group yet.")];
     const spaces = await api("groups/" + key + "/spaces");
-    const name = q.get("space") || (spaces[0] && spaces[0].name);
+    // Open on the space asked for, else the first that holds something, rather than an empty one.
+    const name = q.get("space") || ((spaces.find((s) => s.present > 0) || spaces[0]) || {}).name;
     const page = Number(q.get("page") || 0);
     const out = [h("h1", {}, "Spaces"), h("form", { class: "filters" }, picker),
       h("p", { class: "muted" }, "Written counts every entry this PWS holds, completed ones included; in progress is an entry a taker has claimed; queued waits for one. Present, claims, and tombstones are the replica's own counts."),
       table([["Space"], ["Written", "num"], ["Completed", "num"], ["Queued", "num"], ["In progress", "num"], ["Present", "num"], ["Claims", "num"], ["Tombstones", "num"]],
         spaces.map((s) => h("tr", {},
           h("td", {}, h("a", { href: link("/spaces", { group: key, space: s.name }), "aria-current": s.name === name ? "true" : null }, s.name),
-            s.purpose ? h("div", { class: "muted" }, s.purpose + (s.createdBy ? " (created by " + short(s.createdBy) + ")" : "")) : null),
+            s.purpose ? h("div", { class: "muted" }, s.purpose, s.createdBy ? [" (created by ", person(s.createdBy), ")"] : null) : null),
           h("td", { class: "num" }, String(s.written ?? "")), h("td", { class: "num" }, String(s.completed ?? "")),
           h("td", { class: "num" }, String(s.queued ?? "")), h("td", { class: "num" }, String(s.inProgress ?? "")),
           h("td", { class: "num" }, String(s.present ?? "")), h("td", { class: "num" }, String(s.claims ?? "")),
           h("td", { class: "num" }, String(s.tombstones ?? "")))))];
     if (!name) return out;
     const e = await api("groups/" + key + "/spaces/" + encodeURIComponent(name) + "/entries?page=" + page);
-    const rows = e.entries.map((x) => h("tr", {},
-      h("td", {}, h("details", {}, h("summary", {}, typeName(x.type)),
-        h("p", { class: "id muted" }, x.type), h("pre", {}, JSON.stringify(x.value, null, 2)),
-        Object.keys(x.tags || {}).length ? h("p", { class: "muted" }, "Tags: " + JSON.stringify(x.tags)) : null,
-        h("p", { class: "id muted" }, "Entry " + x.id))),
-      h("td", {}, x.state === "claimed" ? h("span", { class: "pill", title: "until " + x.claimExpires }, "claimed by " + short(x.claimedBy)) : "available"),
-      h("td", { class: "id" }, x.writer),
-      h("td", {}, x.attestation === "AGENT_ATTESTED" ? "agent-signed" : "peer-signed"),
-      h("td", { class: "num" }, bytes(x.bytes)),
-      h("td", {}, x.leaseExpires ? when(x.leaseExpires) : "")));
+    // One row an entry: who wrote it and its one line ("claude: The upload test is flaky"), opened for the
+    // details and the value; its state; and when it was written.
+    const detail = (label, value) => value ? h("tr", {}, h("th", { scope: "row" }, label), h("td", {}, value)) : null;
+    const rows = e.entries.map((x) => {
+      const name = who(x.writer, x.value && x.value.harness);
+      const line = x.summary && x.summary !== x.type ? x.summary : typeName(x.type);
+      // A live-work entry says what kind it is (prompt, turn, plan, edit) rather than "Activity".
+      const kind = typeName(x.type) === "Activity" && x.value && x.value.kind ? x.value.kind : typeName(x.type);
+      const tags = Object.entries(x.tags || {});
+      return h("tr", {},
+        h("td", {}, h("details", { class: "entry" },
+          h("summary", {}, h("span", { class: "chip" }, kind), h("span", { class: "line" }, h("b", {}, name), ": ", line)),
+          h("table", { class: "kv" }, h("tbody", {},
+            detail("Written by", h("span", { class: "id" }, x.writer)),
+            detail("Session", sessionOf(x.writer) || (x.value && x.value.session) || ""),
+            detail("Signed by", x.attestation === "AGENT_ATTESTED" ? "its agent's own key" : "the writing peer"),
+            detail("Written", when(x.at)),
+            detail("Lease ends", x.leaseExpires ? when(x.leaseExpires) : ""),
+            detail("Size", bytes(x.bytes)),
+            detail("Type", h("span", { class: "id" }, x.type)),
+            tags.length ? detail("Tags", h("span", { class: "id" }, tags.map(([k, v]) => k + " = " + v).join("   "))) : null,
+            detail("Entry", h("span", { class: "id" }, x.id)))),
+          h("pre", {}, JSON.stringify(x.value, null, 2)))),
+        h("td", { class: "state" }, x.state === "claimed"
+          ? h("span", { class: "chip st-claimed", title: "until " + when(x.claimExpires) }, "claimed by ", who(x.claimedBy))
+          : h("span", { class: "muted small" }, "available")),
+        h("td", { class: "when" }, age(x.at)));
+    });
     const pages = Math.max(1, Math.ceil(e.total / e.pageSize));
     out.push(h("h2", {}, name + ": " + e.total + " available " + (e.total === 1 ? "entry" : "entries")),
       h("p", { class: "muted" }, "Newest first. An entry another member holds a claim on appears again if the claim lapses."),
-      table([["Type"], ["State"], ["Writer"], ["Signed by"], ["Size", "num"], ["Lease ends"]], rows),
+      table([["Entry"], ["State"], ["Written"]], rows),
       pages > 1 ? h("div", { class: "row" },
         page > 0 ? h("a", { href: link("/spaces", { group: key, space: name, page: page - 1 }) }, "Newer") : null,
         h("span", { class: "muted" }, "Page " + (page + 1) + " of " + pages),
         page + 1 < pages ? h("a", { href: link("/spaces", { group: key, space: name, page: page + 1 }) }, "Older") : null) : null);
     void groups;
     return out;
+  },
+
+  async "/activity"({ q }) {
+    const { key, picker } = await groupPicker(q, "/activity");
+    if (!key) return [h("h1", {}, "Activity"), h("p", { class: "muted" }, "No group yet.")];
+    const a = await api("groups/" + key + "/activity");
+    const c = a.counts;
+    const stat = (n, label) => h("div", { class: "stat" }, h("b", {}, String(n)), h("small", {}, label));
+    const head = [h("p", { class: "eyebrow" }, "Live, from every space"), h("h1", {}, "Activity"),
+      h("p", { class: "lede" }, "What the coding agents, notebooks, and other members are doing in this group's spaces: "
+        + "who is working, the tasks and reviews in flight, what is reserved, and each space's newest entries."),
+      h("form", { class: "filters" }, picker),
+      h("div", { class: "stats" }, stat(c.sessions, "sessions"), stat(c.openTasks, "open tasks"),
+        stat(c.claimedTasks, "tasks in progress"), stat(c.openReviews, "review requests"),
+        stat(c.reservations, "reservations"), stat(a.spaces.length, "spaces"))];
+
+    const sessions = a.sessions.length ? h("div", { class: "tiles" }, a.sessions.map((x) => h("article", { class: "box tile" },
+      h("div", { class: "tile-head" }, h("span", { class: "chip" }, HARNESS_TITLE[x.harness] || x.harness), h("b", { title: x.repo || "" }, x.repo || x.session)),
+      h("p", { class: "muted small" }, "Session " + short(x.session) + " on " + (x.host || "this machine") + ", since ", age(x.since)),
+      x.checkpoint ? h("p", { class: "clip" }, x.checkpoint) : h("p", { class: "muted small" }, "No checkpoint yet."))))
+      : h("p", { class: "empty" }, "No coding session is here. Start one with the AgentSpaces plugin installed.");
+
+    const work = (rows, empty, review) => rows.length ? table([["State"], [review ? "Request" : "Task"], ["When"]],
+      rows.map((t) => h("tr", {},
+        h("td", { class: "state" }, statusChip(t.status, t.status === "progress" && t.percent >= 0 ? t.percent + "%" : "")),
+        h("td", {}, h("div", { class: "clip2", title: t.title }, t.title),
+          h("div", { class: "muted small" }, [t.space, who(t.by), t.claimedBy ? "claimed by " + who(t.claimedBy) : "",
+            t.requestedBy ? "asked by a " + t.requestedBy + " session" : ""].filter(Boolean).join(" · ")),
+          t.note ? h("div", { class: "muted small" }, t.note) : null),
+        h("td", { class: "when" }, age(t.at)))))
+      : h("p", { class: "empty" }, empty);
+
+    const live = a.live.length ? h("ol", { class: "feed" }, a.live.map((x) => h("li", {},
+      h("span", { class: "chip" }, x.kind), h("span", { class: "feed-text" }, h("b", {}, who(null, x.harness)), ": ", x.text || x.paths.join("  ")),
+      h("span", { class: "muted small" }, age(x.at)))))
+      : h("p", { class: "empty" }, "No live work: live sharing is off (agentspaces live on), or nobody is working.");
+
+    const spaces = a.spaces.map((sp) => h("article", { class: "box space" },
+      h("div", { class: "tile-head" },
+        h("a", { class: "space-name", href: link("/spaces", { group: key, space: sp.name }) }, sp.name),
+        h("span", { class: "chip kind-" + sp.kind }, sp.kind),
+        h("span", { class: "spacer" }),
+        h("span", { class: "muted small" }, sp.entries + (sp.entries === 1 ? " entry" : " entries")
+          + (sp.claimed ? ", " + sp.claimed + " claimed" : ""))),
+      sp.purpose ? h("p", { class: "muted small" }, sp.purpose) : null,
+      sp.recent.length ? h("ul", { class: "recent" }, sp.recent.map((e) => h("li", {},
+        h("span", { class: "recent-type mono" }, e.kind || typeName(e.type)),
+        h("span", { class: "recent-text", title: e.summary }, h("b", { title: e.by }, who(e.by)), ": ", e.summary),
+        h("span", { class: "muted small" }, age(e.at)))))
+        : h("p", { class: "muted small" }, "Empty.")));
+
+    const reservations = a.reservations.length ? h("ul", { class: "plain" }, a.reservations.map((r) => h("li", {},
+      h("div", { class: "mono small" }, r.resource), h("div", { class: "muted small" }, (r.purpose ? r.purpose + " · " : "") + who(r.by)
+        + (r.expires ? " · until " + new Date(r.expires).toLocaleTimeString() : "")))))
+      : h("p", { class: "empty" }, "Nothing reserved.");
+
+    const notes = a.notes.length ? h("ul", { class: "plain" }, a.notes.map((n) => h("li", {},
+      h("details", {}, h("summary", {}, h("b", {}, who(n.by)), ": ", n.title), h("pre", {}, n.text)),
+      h("div", { class: "muted small" }, (n.tags.length ? n.tags.join(", ") + " · " : "") + who(n.by) + " · ", age(n.at)))))
+      : h("p", { class: "empty" }, "No notes yet.");
+
+    return [head, h("div", { class: "split" },
+      h("div", { class: "col" },
+        h("h2", {}, "Sessions"), sessions,
+        h("h2", {}, "Tasks"), work(a.tasks, "No tasks. Agents publish them with task_publish.", false),
+        h("h2", {}, "Review requests"), work(a.reviews, "No review requests.", true),
+        h("h2", {}, "Live work"), live),
+      h("div", { class: "col" },
+        h("h2", {}, "Spaces"), h("p", { class: "muted small" }, "Most recently written first. Open a space for all its entries."), spaces,
+        h("h2", {}, "Reservations"), reservations,
+        h("h2", {}, "Notes"), notes))];
   },
 
   async "/sessions"({ q }) {
@@ -330,7 +501,7 @@ const pages = {
     if (!s.sessions.length) out.push(h("p", { class: "muted" }, "No coding session is here. Start one with the AgentSpaces plugin installed."));
     for (const x of s.sessions) {
       out.push(h("section", { class: "card session" },
-        h("h2", {}, x.harness + " · " + (x.repo || x.cwd || x.session)),
+        h("h2", {}, (HARNESS_TITLE[x.harness] || x.harness) + " · " + (x.repo || x.cwd || x.session)),
         h("p", { class: "muted" }, "Session " + short(x.session) + " on " + (x.host || "this machine") + ", since " + when(x.since)
           + (x.lastActivity ? ", last active " + when(x.lastActivity) : "")
           + (x.attestation === "AGENT_ATTESTED" ? ", signed by its own agent" : "")),
@@ -342,9 +513,9 @@ const pages = {
           : h("p", { class: "muted" }, "No live activity: live sharing is off, or the session has not worked yet.")));
     }
     out.push(h("h2", {}, "Notes"),
-      table([["Title"], ["Repository"], ["From"], ["Tags"]], s.notes.map((n) => h("tr", {},
-        h("td", {}, h("details", {}, h("summary", {}, n.title), h("pre", {}, n.text))),
-        h("td", {}, n.repo), h("td", {}, n.harness), h("td", {}, (n.tags || []).join(", "))))));
+      table([["Note"], ["Repository"], ["Tags"]], s.notes.map((n) => h("tr", {},
+        h("td", {}, h("details", {}, h("summary", {}, h("b", { title: n.writer }, who(n.writer, n.harness)), ": ", n.title), h("pre", {}, n.text))),
+        h("td", {}, n.repo), h("td", {}, (n.tags || []).map((t) => h("span", { class: "chip" }, t)))))));
     return out;
   },
 
@@ -376,7 +547,7 @@ const pages = {
           h("td", {}, h("strong", {}, f.name), h("div", { class: "id muted" }, short(f.root))),
           h("td", {}, f.space), h("td", { class: "num" }, bytes(f.bytes)), h("td", {}, f.mediaType),
           h("td", { class: "num" }, f.completeHolders == null ? "" : String(f.completeHolders) + (f.partialHolders ? " + " + f.partialHolders + " partial" : "")),
-          h("td", { class: "id" }, f.publisher ? short(f.publisher) : h("span", { class: "muted" }, "not in the swarm")),
+          h("td", {}, f.publisher ? person(f.publisher) : h("span", { class: "muted" }, "not in the swarm")),
           h("td", {}, f.heldHere ? "yes" : "no"),
           h("td", {}, h("a", { href: API + "groups/" + key + "/files/content?key=" + encodeURIComponent(f.key) }, "Download"))))),
       h("h2", {}, "Content swarm"),
@@ -385,26 +556,32 @@ const pages = {
           h("td", {}, f.name || h("span", { class: "id" }, short(f.root))),
           h("td", { class: "num" }, bytes(f.bytes)), h("td", {}, f.mediaType),
           h("td", { class: "num" }, String(f.completeHolders ?? "")),
-          h("td", { class: "id" }, short(f.publisher)), h("td", {}, when(f.created)))))];
+          h("td", {}, person(f.publisher)), h("td", {}, when(f.created)))))];
   },
 
   async "/peers"({ q }) {
     const { key, picker } = await groupPicker(q, "/peers");
     if (!key) return [h("h1", {}, "Peers"), h("p", { class: "muted" }, "No group yet.")];
-    const [members, cards] = await Promise.all([api("groups/" + key + "/members"), api("groups/" + key + "/cards")]);
+    const [members, cards, sessions] = await Promise.all([api("groups/" + key + "/members"), api("groups/" + key + "/cards"),
+      api("groups/" + key + "/sessions").catch(() => ({}))]);
+    // The members this PWS can name: itself, and this machine's harness resident (from its address file).
+    const resident = sessions.resident && sessions.resident.peer;
+    const memberName = (m) => m.self ? "This PWS" : m.peer === resident ? "Your harness resident" : "Peer";
     return [h("h1", {}, "Peers"), h("form", { class: "filters" }, picker),
       h("h2", {}, "Members"),
       table([["Peer"], ["Roles"], ["Endpoints"], ["Channel"], ["State"]], members.map((m) => h("tr", {},
-        h("td", { class: "id" }, m.peer, m.self ? " (this PWS)" : ""),
+        h("td", {}, h("b", {}, memberName(m)), h("div", { class: "id muted" }, m.peer)),
         h("td", {}, (m.roles || []).join(", ")),
         h("td", { class: "id" }, (m.endpoints || []).join(" ")),
         h("td", {}, m.self ? "" : (m.channel || "") + (m.transport ? " over " + m.transport : "")),
         h("td", {}, m.self ? "here" : m.suspect ? h("span", { class: "pill bad" }, "suspect") : "alive")))),
       h("h2", {}, "Agents"),
       table([["Agent"], ["Description"], ["Consumes"], ["Produces"], ["Card expires"]], cards.map((c) => h("tr", {},
-        h("td", { class: "id" }, c.agent), h("td", {}, c.description),
+        h("td", {}, h("b", { title: c.agent }, who(c.agent)),
+          h("div", { class: "muted small" }, sessionOf(c.agent) ? "session " + sessionOf(c.agent) : localOf(c.agent) || short(c.agent))),
+        h("td", {}, c.description),
         h("td", {}, (c.consumes || []).map(typeName).join(", ")), h("td", {}, (c.produces || []).map(typeName).join(", ")),
-        h("td", {}, when(c.expires)))))];
+        h("td", { class: "when" }, until(c.expires)))))];
   },
 
   async "/access"() {
@@ -504,11 +681,7 @@ const pages = {
     return [h("h1", {}, "Log"),
       h("p", { class: "lede" }, "What happened, newest first. A line names types, spaces, peers, and agents, never an entry's value or a file's content."),
       form,
-      table([["Time"], ["Kind"], ["What"], ["Who"]], log.lines.map((l) => h("tr", {},
-        h("td", {}, when(l.t)), h("td", { class: "mono" }, l.kind), h("td", {}, l.summary,
-          l.type ? h("span", { class: "muted" }, " · " + typeName(l.type)) : null,
-          l.bytes ? h("span", { class: "muted" }, " · " + bytes(Number(l.bytes))) : null),
-        h("td", { class: "id" }, short(l.actor)))))];
+      logTable(log.lines)];
   },
 
   async "/signin"({ q }) {
@@ -534,7 +707,7 @@ const pages = {
 let live = false;
 let pending = null;
 let source = null;
-const LIVE_PAGES = new Set(["/", "/groups", "/spaces", "/sessions", "/files", "/peers", "/access", "/log"]);
+const LIVE_PAGES = new Set(["/", "/activity", "/groups", "/spaces", "/sessions", "/files", "/peers", "/access", "/log"]);
 function quiet() {
   const typing = document.activeElement && document.activeElement !== main && main.contains(document.activeElement);
   return !document.hidden && !typing && !document.querySelector("details[open]");

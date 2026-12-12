@@ -62,8 +62,7 @@ class CreatedSpacesTest {
             assertThatThrownBy(() -> new SpaceInfo("Team-Bad", "p", null, List.of())).isInstanceOf(IllegalArgumentException.class);
 
             try (ConfigurableApplicationContext client = ClientPeer.join(dir.resolve("client-keys"),
-                    url + "/.well-known/agentspaces/beacon.json", home, "dev-local",
-                    "--agentspaces.groups[0].spaces[4].name=" + SpaceRegistrar.SPACES)) {
+                    url + "/.well-known/agentspaces/beacon.json", home, "dev-local")) {
                 AgentSpaces fleet = client.getBean(AgentSpaces.class);
                 long started = System.nanoTime();
                 fleet.group("home").space(SpaceRegistrar.SPACES).write(new SpaceInfo("team-upload-retry",
@@ -116,8 +115,7 @@ class CreatedSpacesTest {
             JsonNode groups = get(url, token, "groups");
             String home = groups.get(0).path("id").asText();
             try (ConfigurableApplicationContext client = ClientPeer.join(dir.resolve("client-keys"),
-                    url + "/.well-known/agentspaces/beacon.json", home, "dev-local",
-                    "--agentspaces.groups[0].spaces[4].name=" + SpaceRegistrar.SPACES)) {
+                    url + "/.well-known/agentspaces/beacon.json", home, "dev-local")) {
                 var spaces = client.getBean(AgentSpaces.class).group("home").space(SpaceRegistrar.SPACES);
                 for (int i = 1; i <= CreatedSpaces.MAX_PER_GROUP + 1; i++) {
                     spaces.write(new SpaceInfo("team-cap-" + i, "space " + i, null, List.of()),

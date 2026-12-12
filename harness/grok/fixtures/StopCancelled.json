@@ -1,0 +1,16 @@
+{
+  "cancelledBy": "user",
+  "cwd": "/workspace/project",
+  "hookEventName": "stop_cancelled",
+  "hook_event_name": "StopCancelled",
+  "lastAssistantMessage": "I'll create `hello.txt` with \"hi\", then change it to \"hello\".",
+  "last_assistant_message": "I'll create `hello.txt` with \"hi\", then change it to \"hello\".",
+  "permissionMode": "default",
+  "permission_mode": "default",
+  "promptId": "fixture-prompt",
+  "reason": "permission_cancelled",
+  "sessionId": "fixture-session",
+  "session_id": "fixture-session",
+  "timestamp": "2026-12-12T19:57:21.259292+00:00",
+  "workspaceRoot": "/workspace/project"
+}

@@ -82,12 +82,17 @@ The PWS refuses to start when a port it needs is taken, and names the port.
 
 Open it with `java -jar agentspaces-pws-<version>-exec.jar open`. The command prints a sign-in link
 good for one minute and once, and opens it in your browser; the session lasts 12 hours. You can also
-paste the install token into the sign-in page. Pages: Home (with a link to the console), Groups
+paste the install token into the sign-in page. Pages: Home (with a link to the console), Activity (what
+every space of a group is doing: sessions, tasks, review requests, reservations, notes, live work, and each
+space's newest entries), Groups
 (with each founding document), Spaces (each space's entries, newest first, with their values),
 Sessions (Claude Code and Codex sessions, their live activity, and their notes), Files (the
 file-share map Desktop and the Groovy console share into, and the content swarm), Peers (members and
 agent cards), and Log. Pages redraw when the log records a change, through Server-Sent Events, and
-poll every 5 s while the stream is down.
+poll every 5 s while the stream is down. The UI wears the Bad Monkey look (`web/site-template` in the
+AgentSpaces workspace): cream paper, ink borders, hard offset shadows, and DM Sans, DM Mono, and Space
+Grotesk, which it serves from the jar (`pws-ui/fonts/`, SIL Open Font License) since it loads nothing from
+outside it.
 
 `node tools/a11y.mjs --axe <axe.min.js>` runs axe-core's WCAG 2.1 A and AA rules over every page in
 the light and the dark scheme, against a running PWS. It needs Chrome.

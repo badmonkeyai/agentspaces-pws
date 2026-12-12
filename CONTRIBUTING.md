@@ -29,8 +29,8 @@ workspace/
   agentspaces/                 the core and the Spring Boot starter
   agentspaces-bootstrap/       the url locator and its Spring Boot auto-configuration
   agentspaces-beacon/          the beacon document and server
-  agentspaces-harness/         the harness records (the records module only)
-  agentspaces-pws/             this repository
+  agentspaces-rust/            the Rust crates the harness's agentspaces binary builds on (path dependencies)
+  agentspaces-pws/             this repository; the harness is its harness/ folder
 ```
 
 ```bash
@@ -38,25 +38,53 @@ mvn -f agentspaces-test-measure/pom.xml install -DskipTests
 mvn -f agentspaces/pom.xml install -DskipTests
 mvn -f agentspaces-bootstrap/pom.xml -pl bootstrap,spring-boot-autoconfigure -am install -DskipTests
 mvn -f agentspaces-beacon/pom.xml -pl beacon -am install -DskipTests
-mvn -f agentspaces-harness/pom.xml -pl records -am install -DskipTests
 ```
 
-The build needs Java 21 and Maven, and Node 18 or newer for the docs lint. `agentspaces.version` in
-`pom.xml` names the version of the libraries it expects.
+The harness's records, which the PWS reads, build in this repository: `verify.sh` runs the harness's gate
+first, and it installs them. The build needs Java 21 and Maven, Rust 1.99 or newer for the harness's
+`agentspaces` binary, and Node 18 or newer for the docs lint. `agentspaces.version` in `pom.xml` names the
+version of the libraries it expects.
 
 ## Building and testing
 
 ```bash
-./verify.sh                  # the whole gate, offline once the Maven cache is warm
-MVN_FLAGS= ./verify.sh       # the same, letting Maven go online
-node tools/docs-lint.mjs     # the README's shape and the docs index
+./verify.sh                            # the whole gate, offline once the caches are warm
+MVN_FLAGS= CARGO_FLAGS= ./verify.sh    # the same, letting Maven and Cargo go online
+./harness/verify.sh                    # the harness's gate alone
+node tools/docs-lint.mjs               # the README's shape and the docs index
+node tools/docs-lint.mjs harness       # the same for harness/
 ```
 
-`verify.sh` runs `mvn clean install` with every test, then the docs lint. The tests boot real PWS
+`verify.sh` runs the harness's gate (`harness/verify.sh`), then `mvn clean install` with every test,
+then the docs lint. The harness's gate builds and tests its Rust binaries (`harness/rust`, and the Grok
+and Antigravity components), with a fake daemon and a real resident on loopback; runs its Maven reactor
+(the records with their golden vectors, and the end-to-end module, which runs that binary, or the one
+`AGENTSPACES_CLI` names, as a resident with its hooks beside a Java peer); runs `claude plugin validate`
+when `claude` is on the `PATH`; and lints its docs. Its tests spend no model tokens. The script in
+`harness/examples/cross-harness-memory` drives real harnesses and does spend tokens; it is not part of
+the gate. The PWS's tests boot real PWS
 instances on loopback in temporary directories, with other peers joining them; they need no network
 and no model. `tools/a11y.mjs` checks the web UI against WCAG 2.1 A and AA with axe-core in Chrome; it
 needs a running PWS and is not part of the gate, so run it when you change a page
 ([docs/running.md](docs/running.md#the-web-ui)).
+
+## Releasing the harness binary
+
+Set `version` in `harness/rust/Cargo.toml`, commit, and push a tag `v<version>`. The `release` workflow
+builds `agentspaces` for macOS (arm64, x86_64) and Linux (x86_64, arm64), runs the Rust tests on each, and
+publishes a GitHub release with the archives, `SHA256SUMS`, and `agentspaces.rb`: the Homebrew formula
+from `harness/packaging/homebrew`, filled in with the archives' checksums, ready to copy into a tap. The
+formula's `brew services start agentspaces` runs the resident as a service.
+
+## How to change a harness record
+
+- **Do not change the bytes of a version.** A record's fields are part of its bytes, and peers in other
+  languages decode the same bytes.
+- **Add a version or a record instead,** named `aspace:harness/<Name>@<n>`.
+- **Change every implementation in the same pull request.** Each one must encode byte for byte what the
+  Java record encodes; its tests read `harness/vectors/harness-golden.json`.
+- **Regenerate the vectors only on purpose:** `mvn -f harness/pom.xml -pl records test
+  -Dharness.vectors.write=true`, and say why in the pull request.
 
 ## The rules a change must keep
 
@@ -74,6 +102,13 @@ needs a running PWS and is not part of the gate, so run it when you change a pag
   and the file-share convention as the core and the other clients ship them. A change that needs a new
   entry type or wire field belongs in the core, where the specification, the clients in other
   languages, and the golden vectors move together.
+- **Hooks fail open.** A harness hook that cannot reach the resident, or runs past its budget
+  (`AGENTSPACES_HOOK_BUDGET_MS`), exits cleanly and lets the harness go on. A Codex `Stop` hook prints `{}`.
+- **The harness CLI never speaks the wire.** It talks only to the resident's API.
+- **Edits are notes, not content.** Live sharing records which file a session edits and how many lines,
+  never the text of the edit.
+- **Plugins pass their validators.** `claude plugin validate` for Claude Code, and the vendored Agent
+  Plugins 1.0 schemas in `harness/plugins/schemas` for Codex.
 - **A test for each fix.** Add the test that fails without the change.
 
 ## Pull requests

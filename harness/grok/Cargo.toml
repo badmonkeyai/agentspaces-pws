@@ -1,0 +1,14 @@
+[workspace]
+[package]
+name = "agentspaces-grok"
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+[dependencies]
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.11"
+toml = "1.2.1"
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,8 @@
+{
+  "session_id": "6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d",
+  "transcript_path": "/Users/dev/.claude/projects/app/6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d.jsonl",
+  "cwd": "/Users/dev/app",
+  "hook_event_name": "SessionStart",
+  "source": "startup",
+  "model": "claude-opus-5"
+}

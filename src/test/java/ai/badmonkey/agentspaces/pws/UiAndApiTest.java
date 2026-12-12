@@ -23,6 +23,9 @@ import ai.badmonkey.agentspaces.content.Content;
 import ai.badmonkey.agentspaces.harness.records.Activity;
 import ai.badmonkey.agentspaces.harness.records.Note;
 import ai.badmonkey.agentspaces.harness.records.Presence;
+import ai.badmonkey.agentspaces.harness.records.Reservation;
+import ai.badmonkey.agentspaces.harness.records.Result;
+import ai.badmonkey.agentspaces.harness.records.Task;
 import ai.badmonkey.agentspaces.identity.PeerIdentity;
 import ai.badmonkey.agentspaces.pdt.Pdt;
 import ai.badmonkey.agentspaces.pdt.blob.FileEntry;
@@ -44,6 +47,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -163,6 +167,49 @@ class UiAndApiTest {
                 assertThat(session.path("activity").get(1).path("steps").toString()).contains("ship it");
                 assertThat(get("groups/" + key + "/sessions").path("notes").get(0).path("title").asText())
                         .isEqualTo("Upload test is flaky");
+
+                // What the spaces are doing (the Activity page): an open task, a finished one, a review request
+                // from another harness, and a reservation, beside the session and the note above.
+                Lease minutes = Lease.of(Duration.ofMinutes(5));
+                clientHome.space("harness-tasks").write(new Task("Fix the upload retry", "Retries stop after one.",
+                        List.of(), null, "app", null, "UploadTest passes", List.of(), null), minutes);
+                clientHome.space("harness-tasks").write(new Result("t-done", "completed", "Renamed the logger",
+                        List.of(), List.of(), "4/4", null), minutes);
+                clientHome.space("harness-reviews").write(new Task("Review the retry fix", "Commit abc123.", List.of("review"),
+                        null, "app", null, "three attempts", List.of(), null), minutes,
+                        Map.of("task.key", "k-review", "review.harness", "codex"));
+                clientHome.space("harness-reservations").write(new Reservation("file:/src/app/Upload.java", "fixing the retry",
+                        "s-1"), minutes);
+                await(() -> {
+                    JsonNode a = get("groups/" + key + "/activity");
+                    return a.path("tasks").size() == 2 && a.path("reviews").size() == 1 && a.path("reservations").size() == 1;
+                });
+                JsonNode activity = get("groups/" + key + "/activity");
+                assertThat(activity.path("counts").path("sessions").asInt()).isEqualTo(1);
+                assertThat(activity.path("counts").path("openTasks").asInt()).isEqualTo(1);
+                assertThat(activity.path("counts").path("openReviews").asInt()).isEqualTo(1);
+                assertThat(activity.path("tasks").get(0).path("title").asText()).as("open work first").isEqualTo("Fix the upload retry");
+                assertThat(activity.path("tasks").get(1).path("status").asText()).isEqualTo("completed");
+                assertThat(activity.path("reviews").get(0).path("requestedBy").asText()).isEqualTo("codex");
+                assertThat(activity.path("reservations").get(0).path("purpose").asText()).isEqualTo("fixing the retry");
+                assertThat(activity.path("notes").get(0).path("title").asText()).isEqualTo("Upload test is flaky");
+                assertThat(activity.path("live").size()).isEqualTo(2);
+                JsonNode taskSpace = null;
+                for (JsonNode s : activity.path("spaces")) {
+                    if (s.path("name").asText().equals("harness-tasks")) {
+                        taskSpace = s;
+                    }
+                }
+                assertThat(taskSpace).isNotNull();
+                assertThat(taskSpace.path("entries").asInt()).isEqualTo(2);
+                assertThat(taskSpace.path("recent").toString()).contains("Fix the upload retry").contains("Renamed the logger");
+                // The Spaces page's entries carry their one line and when they were written.
+                JsonNode note = get("groups/" + key + "/spaces/harness-notes/entries").path("entries").get(0);
+                assertThat(note.path("summary").asText()).isEqualTo("Upload test is flaky");
+                assertThat(Instant.parse(note.path("at").asText())).isAfter(Instant.now().minusSeconds(600));
+                assertThat(activity.path("spaces").get(0).path("latest").asText())
+                        .as("the most recently written space first")
+                        .isGreaterThanOrEqualTo(activity.path("spaces").get(1).path("latest").asText(""));
                 log.capture();
                 assertThat(get("groups/" + key + "/cards").isArray()).isTrue();
                 assertThat(get("groups/nope/spaces").path("error").asText()).contains("no group");

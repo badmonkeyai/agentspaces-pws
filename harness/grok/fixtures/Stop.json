@@ -1,0 +1,21 @@
+{
+  "backgroundTasks": [],
+  "cwd": "/workspace/project",
+  "hookEventName": "stop",
+  "hook_event_name": "Stop",
+  "lastAssistantMessage": "done",
+  "last_assistant_message": "done",
+  "permissionMode": "default",
+  "permission_mode": "default",
+  "promptId": "fixture-prompt",
+  "reason": "end_turn",
+  "sessionCrons": [],
+  "sessionId": "fixture-session",
+  "session_id": "fixture-session",
+  "stopHookActive": false,
+  "stop_hook_active": false,
+  "timestamp": "2026-12-12T19:57:45.067405+00:00",
+  "transcriptPath": "/home/user/.grok/agent-host/projects/private-tmp-grok-capture-work/agent-transcripts/fixture-session/fixture-session.jsonl",
+  "transcript_path": "/home/user/.grok/agent-host/projects/private-tmp-grok-capture-work/agent-transcripts/fixture-session/fixture-session.jsonl",
+  "workspaceRoot": "/workspace/project"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "agentspaces",
+  "displayName": "AgentSpaces",
+  "version": "0.8.0",
+  "logo": "assets/logo.svg",
+  "description": "Coordinate Antigravity with Claude Code, Codex and fleet agents through AgentSpaces. Requires the agentspaces binary.",
+  "author": {
+    "name": "Bad Monkey, Inc."
+  }
+}

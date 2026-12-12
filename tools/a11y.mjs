@@ -6,6 +6,7 @@
 //
 //   node tools/a11y.mjs --axe <path to axe.min.js> [--pws http://127.0.0.1:7670] [--dir ~/.agentspaces/pws]
 //                       [--shots <folder>]   also saves a PNG of each page in each scheme
+//                       [--full]             with --shots, the whole page rather than the window
 //
 // It drives Chrome over the protocol, not with --screenshot: the pages hold a Server-Sent Events stream
 // open, and headless Chrome's --virtual-time-budget waits for the network to go quiet, which it never does.
@@ -25,6 +26,7 @@ const pws = arg("pws", "http://127.0.0.1:7670").replace(/\/$/, "");
 const dir = arg("dir", join(homedir(), ".agentspaces", "pws"));
 const axePath = arg("axe", process.env.AXE);
 const shots = arg("shots", null);
+const full = process.argv.includes("--full");
 if (!axePath) {
   console.error("a11y: pass --axe <path to axe-core's axe.min.js> (npm install axe-core puts it in node_modules/axe-core)");
   process.exit(2);
@@ -32,7 +34,7 @@ if (!axePath) {
 const axe = readFileSync(axePath, "utf8");
 const token = readFileSync(join(dir, "token"), "utf8").trim();
 const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const PAGES = ["/", "/groups", "/spaces", "/sessions", "/files", "/peers", "/access", "/log", "/signin"];
+const PAGES = ["/", "/activity", "/groups", "/spaces", "/sessions", "/files", "/peers", "/access", "/log", "/signin"];
 
 function link(route) {
   const t = Math.floor(Date.now() / 1000);
@@ -83,7 +85,7 @@ try {
       if (shots) {
         const { mkdirSync, writeFileSync } = await import("node:fs");
         mkdirSync(shots, { recursive: true });
-        const png = await send("Page.captureScreenshot", { format: "png" });
+        const png = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: full });
         writeFileSync(join(shots, `${scheme}-${page === "/" ? "home" : page.slice(1)}.png`), Buffer.from(png.result.data, "base64"));
       }
       const serious = violations.filter((v) => v.impact === "serious" || v.impact === "critical");

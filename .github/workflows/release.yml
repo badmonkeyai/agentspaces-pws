@@ -1,0 +1,104 @@
+# Copyright 2026 Bad Monkey, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The release of the agentspaces binary (agentspaces-pws.md PWS-H-09): a tag v<version>, whose version
+# rust/Cargo.toml must carry, builds the binary for macOS (arm64, x86_64) and Linux (x86_64, arm64),
+# packs each with its license, and publishes a GitHub release with the archives, their checksums, and
+# the Homebrew formula filled in for them (harness/packaging/homebrew).
+name: release
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+env:
+  AGENTSPACES_RUST_REF: main
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: macos-14, target: aarch64-apple-darwin }
+          - { os: macos-13, target: x86_64-apple-darwin }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out the harness
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: agentspaces-pws
+      - name: Check out agentspaces-rust
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: badmonkeyai/agentspaces-rust
+          ref: ${{ env.AGENTSPACES_RUST_REF }}
+          path: agentspaces-rust
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: The tag names the crate's version
+        shell: bash
+        working-directory: agentspaces-pws/harness/rust
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "^version = \"$version\"" Cargo.toml || { echo "Cargo.toml is not at $version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build and test
+        shell: bash
+        working-directory: agentspaces-pws/harness/rust
+        run: |
+          cargo test --locked --release --target ${{ matrix.target }}
+          cargo build --locked --release --target ${{ matrix.target }}
+      - name: Pack
+        shell: bash
+        run: |
+          name="agentspaces-$VERSION-${{ matrix.target }}"
+          mkdir "$name"
+          cp "agentspaces-pws/harness/rust/target/${{ matrix.target }}/release/agentspaces" agentspaces-pws/LICENSE \
+             agentspaces-pws/NOTICE agentspaces-pws/harness/README.md "$name/"
+          tar -czf "$name.tar.gz" -C "$name" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: agentspaces-${{ matrix.target }}
+          path: agentspaces-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the harness
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and the Homebrew formula
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          (cd dist && sha256sum agentspaces-*.tar.gz > SHA256SUMS)
+          harness/packaging/homebrew/formula.sh "$version" dist > dist/agentspaces.rb
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "agentspaces $GITHUB_REF_NAME" --generate-notes --verify-tag

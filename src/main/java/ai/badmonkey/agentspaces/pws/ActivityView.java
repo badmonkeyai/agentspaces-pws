@@ -1,0 +1,359 @@
+/*
+ * Copyright 2026 Bad Monkey, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package ai.badmonkey.agentspaces.pws;
+
+import ai.badmonkey.agentspaces.agent.AgentSpaces;
+import ai.badmonkey.agentspaces.api.space.Space;
+import ai.badmonkey.agentspaces.api.space.Template;
+import ai.badmonkey.agentspaces.harness.records.Activity;
+import ai.badmonkey.agentspaces.harness.records.Checkpoint;
+import ai.badmonkey.agentspaces.harness.records.Note;
+import ai.badmonkey.agentspaces.harness.records.Presence;
+import ai.badmonkey.agentspaces.harness.records.Progress;
+import ai.badmonkey.agentspaces.harness.records.Reservation;
+import ai.badmonkey.agentspaces.harness.records.Result;
+import ai.badmonkey.agentspaces.harness.records.SpaceInfo;
+import ai.badmonkey.agentspaces.harness.records.Task;
+import ai.badmonkey.agentspaces.space.replicated.ReplicatedSpace;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * What every space of a group is doing (the Activity page, the PWS's counterpart of the dev dashboard's
+ * Personal Workspaces view): each space with its newest entries, whoever wrote them and whatever their type,
+ * and, from the harness's records, the coding sessions, the tasks with their progress and results, the review
+ * requests with their verdicts, the reservations, the newest notes, and the live work.
+ */
+final class ActivityView {
+
+    static final String TASKS = "harness-tasks";
+    static final String REVIEWS = "harness-reviews";
+    static final String RESERVATIONS = "harness-reservations";
+    static final String CHECKPOINTS = "harness-checkpoints";
+    static final String TEAM = "team-";
+    /** The newest entries shown for each space. */
+    static final int RECENT = 5;
+    static final int TASKS_SHOWN = 60;
+    static final int NOTES_SHOWN = 12;
+    static final int LIVE_SHOWN = 25;
+    private static final int SCAN = 5_000;
+    /** The fields a value's one-line summary is taken from, in order: the harness's records and most others carry one. */
+    private static final List<String> SUMMARY_FIELDS = List.of("title", "name", "summary", "resource", "text", "status",
+            "kind", "key");
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private ActivityView() {
+    }
+
+    static ObjectNode of(AgentSpaces.GroupContext context) {
+        long now = System.currentTimeMillis();
+        ObjectNode out = JSON.createObjectNode();
+        out.put("at", Instant.ofEpochMilli(now).toString());
+        Map<String, SpaceInfo> purposes = new HashMap<>();
+        if (context.spaceNames().contains(SpaceRegistrar.SPACES)) {
+            for (SpaceInfo info : context.space(SpaceRegistrar.SPACES).readAll(Template.of(SpaceInfo.class), SCAN)) {
+                purposes.put(info.name(), info);
+            }
+        }
+        out.set("spaces", spaces(context, purposes, now));
+        out.set("sessions", sessions(context));
+        ArrayNode tasks = out.putArray("tasks");
+        for (String name : context.spaceNames()) {
+            if (name.equals(TASKS) || name.startsWith(TEAM)) {
+                tasks.addAll(tasks(context, name, now));
+            }
+        }
+        List<JsonNode> sorted = new ArrayList<>();
+        tasks.forEach(sorted::add);
+        sorted.sort(Comparator.comparing((JsonNode t) -> rank(t.path("status").asText()))
+                .thenComparing(t -> t.path("at").asText(), Comparator.reverseOrder()));
+        tasks.removeAll();
+        sorted.stream().limit(TASKS_SHOWN).forEach(tasks::add);
+        out.set("reviews", context.spaceNames().contains(REVIEWS) ? tasks(context, REVIEWS, now) : JSON.createArrayNode());
+        out.set("reservations", reservations(context));
+        out.set("notes", notes(context));
+        out.set("live", live(context));
+        ObjectNode counts = out.putObject("counts");
+        counts.put("sessions", out.path("sessions").size());
+        counts.put("openTasks", count(tasks, "open"));
+        counts.put("claimedTasks", count(tasks, "claimed") + count(tasks, "progress"));
+        counts.put("openReviews", count(out.path("reviews"), "open") + count(out.path("reviews"), "claimed"));
+        counts.put("reservations", out.path("reservations").size());
+        return out;
+    }
+
+    /** Each space, most recently written first, with its count, its live claims, and its newest entries. */
+    private static ArrayNode spaces(AgentSpaces.GroupContext context, Map<String, SpaceInfo> purposes, long now) {
+        List<ObjectNode> rows = new ArrayList<>();
+        for (String name : context.spaceNames()) {
+            Space space = context.space(name);
+            List<Space.Entry<Object>> all = new ArrayList<>(space.readAllEntries(Template.of(Object.class), SCAN));
+            all.sort(Comparator.comparing((Space.Entry<Object> e) -> e.issued()).reversed());
+            ObjectNode row = JSON.createObjectNode();
+            row.put("name", name);
+            row.put("kind", name.startsWith("harness-") ? "harness" : name.startsWith(TEAM) ? "team" : "shared");
+            SpaceInfo info = purposes.get(name);
+            if (info != null) {
+                row.put("purpose", info.purpose());
+            }
+            row.put("entries", all.size());
+            int claimed = 0;
+            if (space instanceof ReplicatedSpace replicated) {
+                for (Space.Entry<Object> e : all) {
+                    if (claim(replicated, e, now).isPresent()) {
+                        claimed++;
+                    }
+                }
+            }
+            row.put("claimed", claimed);
+            if (!all.isEmpty()) {
+                row.put("latest", at(all.get(0)));
+            }
+            ArrayNode recent = row.putArray("recent");
+            for (Space.Entry<Object> e : all.subList(0, Math.min(RECENT, all.size()))) {
+                ObjectNode line = recent.addObject();
+                line.put("id", e.entryId().toString());
+                line.put("type", e.type());
+                JsonNode value = PwsApi.valueOf(e.value());
+                line.put("summary", summary(value, e.type()));
+                // Live work says what kind it is: a prompt, a turn, a plan, an edit.
+                if (value != null && value.path("kind").isTextual() && e.value() instanceof Activity) {
+                    line.put("kind", value.path("kind").asText());
+                }
+                line.put("by", by(e));
+                line.put("at", at(e));
+            }
+            rows.add(row);
+        }
+        rows.sort(Comparator.comparing((ObjectNode r) -> r.path("latest").asText(""), Comparator.reverseOrder())
+                .thenComparing(r -> r.path("name").asText()));
+        ArrayNode out = JSON.createArrayNode();
+        rows.forEach(out::add);
+        return out;
+    }
+
+    /** The coding sessions, newest first, each with its latest checkpoint. */
+    private static ArrayNode sessions(AgentSpaces.GroupContext context) {
+        ArrayNode out = JSON.createArrayNode();
+        if (!context.spaceNames().contains(SessionsView.PRESENCE)) {
+            return out;
+        }
+        Map<String, Space.Entry<Checkpoint>> checkpoints = new HashMap<>();
+        if (context.spaceNames().contains(CHECKPOINTS)) {
+            for (Space.Entry<Checkpoint> e : context.space(CHECKPOINTS).readAllEntries(Template.of(Checkpoint.class), SCAN)) {
+                checkpoints.merge(e.value().session(), e, (a, b) -> a.issued().compareTo(b.issued()) >= 0 ? a : b);
+            }
+        }
+        List<Space.Entry<Presence>> present = new ArrayList<>(
+                context.space(SessionsView.PRESENCE).readAllEntries(Template.of(Presence.class), SCAN));
+        present.sort(Comparator.comparingLong((Space.Entry<Presence> e) -> e.value().since()).reversed());
+        for (Space.Entry<Presence> e : present) {
+            Presence p = e.value();
+            ObjectNode row = out.addObject();
+            row.put("session", p.session());
+            row.put("harness", p.harness());
+            row.put("by", by(e));
+            row.put("host", text(p.host()));
+            row.put("repo", text(p.repo()).isEmpty() ? text(p.cwd()) : p.repo());
+            row.put("since", Instant.ofEpochMilli(p.since()).toString());
+            Space.Entry<Checkpoint> checkpoint = checkpoints.get(p.session());
+            if (checkpoint != null) {
+                row.put("checkpoint", text(checkpoint.value().summary()));
+                row.put("checkpointAt", at(checkpoint));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The tasks of {@code name}, with their state: open, claimed (a live take), progress (claimed, with a progress
+     * report), or the result's status (completed, failed; a review's verdict for a review request).
+     */
+    private static ArrayNode tasks(AgentSpaces.GroupContext context, String name, long now) {
+        Space space = context.space(name);
+        ArrayNode out = JSON.createArrayNode();
+        Map<String, Space.Entry<Progress>> progress = new HashMap<>();
+        for (Space.Entry<Progress> e : space.readAllEntries(Template.of(Progress.class), SCAN)) {
+            progress.merge(e.value().task(), e, (a, b) -> a.issued().compareTo(b.issued()) >= 0 ? a : b);
+        }
+        for (Space.Entry<Task> e : space.readAllEntries(Template.of(Task.class), SCAN)) {
+            Task t = e.value();
+            ObjectNode row = out.addObject();
+            row.put("space", name);
+            row.put("id", e.entryId().toString());
+            row.put("title", t.title());
+            row.put("repo", text(t.repo()));
+            row.put("by", by(e));
+            row.put("at", at(e));
+            String asked = e.tags() == null ? null : e.tags().get("review.harness");
+            if (asked != null) {
+                row.put("requestedBy", asked);
+            }
+            Optional<String> holder = space instanceof ReplicatedSpace replicated
+                    ? claim(replicated, e, now) : Optional.empty();
+            row.put("status", holder.isPresent() ? "claimed" : "open");
+            holder.ifPresent(h -> row.put("claimedBy", local(h)));
+            Space.Entry<Progress> p = progress.get(e.entryId().toString());
+            if (p != null && holder.isPresent()) {
+                row.put("status", "progress");
+                row.put("percent", p.value().percent());
+                row.put("note", text(p.value().note()));
+            }
+        }
+        for (Space.Entry<Result> e : space.readAllEntries(Template.of(Result.class), SCAN)) {
+            Result r = e.value();
+            ObjectNode row = out.addObject();
+            row.put("space", name);
+            row.put("id", r.task());
+            row.put("title", text(r.summary()));
+            row.put("by", by(e));
+            row.put("at", at(e));
+            row.put("status", r.review() != null && !r.review().isBlank() ? r.review() : text(r.status()));
+        }
+        return out;
+    }
+
+    private static ArrayNode reservations(AgentSpaces.GroupContext context) {
+        ArrayNode out = JSON.createArrayNode();
+        if (!context.spaceNames().contains(RESERVATIONS)) {
+            return out;
+        }
+        for (Space.Entry<Reservation> e : context.space(RESERVATIONS).readAllEntries(Template.of(Reservation.class), SCAN)) {
+            ObjectNode row = out.addObject();
+            row.put("resource", e.value().resource());
+            row.put("purpose", text(e.value().purpose()));
+            row.put("by", by(e));
+            row.put("at", at(e));
+            if (e.lease() != null) {
+                row.put("expires", Instant.ofEpochMilli(e.lease().expiresAtMillis()).toString());
+            }
+        }
+        return out;
+    }
+
+    private static ArrayNode notes(AgentSpaces.GroupContext context) {
+        ArrayNode out = JSON.createArrayNode();
+        if (!context.spaceNames().contains(SessionsView.NOTES)) {
+            return out;
+        }
+        List<Space.Entry<Note>> all = new ArrayList<>(
+                context.space(SessionsView.NOTES).readAllEntries(Template.of(Note.class), SCAN));
+        all.sort(Comparator.comparing((Space.Entry<Note> e) -> e.issued()).reversed());
+        for (Space.Entry<Note> e : all.subList(0, Math.min(NOTES_SHOWN, all.size()))) {
+            ObjectNode row = out.addObject();
+            row.put("title", e.value().title());
+            row.put("text", text(e.value().text()));
+            row.put("repo", text(e.value().repo()));
+            row.put("by", by(e));
+            row.put("at", at(e));
+            ArrayNode tags = row.putArray("tags");
+            e.value().tags().forEach(tags::add);
+        }
+        return out;
+    }
+
+    private static ArrayNode live(AgentSpaces.GroupContext context) {
+        ArrayNode out = JSON.createArrayNode();
+        if (!context.spaceNames().contains(SessionsView.LIVE)) {
+            return out;
+        }
+        List<Space.Entry<Activity>> all = new ArrayList<>(
+                context.space(SessionsView.LIVE).readAllEntries(Template.of(Activity.class), SCAN));
+        all.sort(Comparator.comparingLong((Space.Entry<Activity> e) -> e.value().at()).reversed());
+        for (Space.Entry<Activity> e : all.subList(0, Math.min(LIVE_SHOWN, all.size()))) {
+            Activity a = e.value();
+            ObjectNode row = out.addObject();
+            row.put("session", a.session());
+            row.put("harness", a.harness());
+            row.put("kind", a.kind());
+            row.put("text", text(a.text()));
+            ArrayNode paths = row.putArray("paths");
+            a.paths().forEach(paths::add);
+            row.put("at", Instant.ofEpochMilli(a.at()).toString());
+        }
+        return out;
+    }
+
+    /** The live claim on an entry: its holder, while it lasts. */
+    private static Optional<String> claim(ReplicatedSpace space, Space.Entry<?> entry, long now) {
+        return space.currentClaim(entry.entryId()).filter(c -> c.expiresAtMillis() > now).map(c -> String.valueOf(c.holder()));
+    }
+
+    /** A value's one line: the first of its title, name, summary, resource, text, status, kind, key; else its type. */
+    static String summary(JsonNode value, String type) {
+        if (value != null && value.isObject()) {
+            for (String field : SUMMARY_FIELDS) {
+                JsonNode v = value.get(field);
+                if (v != null && v.isTextual() && !v.asText().isBlank()) {
+                    String line = v.asText().strip().replaceAll("\\s+", " ");
+                    return line.length() > 160 ? line.substring(0, 157) + "..." : line;
+                }
+            }
+        } else if (value != null && value.isTextual() && !value.asText().isBlank()) {
+            String line = value.asText().strip();
+            return line.length() > 160 ? line.substring(0, 157) + "..." : line;
+        }
+        return type == null ? "" : type;
+    }
+
+    private static int count(JsonNode rows, String status) {
+        int n = 0;
+        for (JsonNode row : rows) {
+            if (status.equals(row.path("status").asText())) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Open and claimed work first, then the finished. */
+    private static int rank(String status) {
+        return switch (status) {
+            case "progress", "claimed" -> 0;
+            case "open" -> 1;
+            default -> 2;
+        };
+    }
+
+    /** The writer's agent, by its local name (the part after the peer id), or the peer when it wrote itself. */
+    private static String by(Space.Entry<?> e) {
+        return e.issuer() == null ? "" : local(e.issuer().toString());
+    }
+
+    private static String local(String agentId) {
+        int slash = agentId.indexOf('/');
+        return slash < 0 ? agentId : agentId.substring(slash + 1);
+    }
+
+    private static String at(Space.Entry<?> e) {
+        return e.issued() == null ? "" : Instant.ofEpochMilli(e.issued().physical()).toString();
+    }
+
+    private static String text(String value) {
+        return value == null ? "" : value;
+    }
+}

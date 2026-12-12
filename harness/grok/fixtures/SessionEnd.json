@@ -1,0 +1,14 @@
+{
+  "cwd": "/workspace/project",
+  "hookEventName": "session_end",
+  "hook_event_name": "SessionEnd",
+  "permissionMode": "default",
+  "permission_mode": "default",
+  "reason": "shutdown",
+  "sessionId": "fixture-session",
+  "session_id": "fixture-session",
+  "timestamp": "2026-12-12T19:57:45.102832+00:00",
+  "transcriptPath": "/home/user/.grok/agent-host/projects/private-tmp-grok-capture-work/agent-transcripts/fixture-session/fixture-session.jsonl",
+  "transcript_path": "/home/user/.grok/agent-host/projects/private-tmp-grok-capture-work/agent-transcripts/fixture-session/fixture-session.jsonl",
+  "workspaceRoot": "/workspace/project"
+}

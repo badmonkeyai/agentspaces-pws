@@ -1,0 +1,13 @@
+{
+  "cwd": "/workspace/project",
+  "hookEventName": "user_prompt_submit",
+  "hook_event_name": "UserPromptSubmit",
+  "permissionMode": "default",
+  "permission_mode": "default",
+  "prompt": "Create a file named hello.txt containing the word hi. Then edit hello.txt so it says hello instead. Then reply done.",
+  "promptId": "fixture-prompt",
+  "sessionId": "fixture-session",
+  "session_id": "fixture-session",
+  "timestamp": "2026-12-12T19:57:35.001873+00:00",
+  "workspaceRoot": "/workspace/project"
+}

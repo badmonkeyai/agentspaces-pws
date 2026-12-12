@@ -1,0 +1,14 @@
+{
+  "session_id": "6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d",
+  "transcript_path": "/t.jsonl",
+  "cwd": "/Users/dev/app",
+  "permission_mode": "plan",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "ExitPlanMode",
+  "tool_input": {},
+  "tool_response": {
+    "plan": "## Retry the uploader\n1. Write a failing test\n2. Add backoff",
+    "filePath": "/Users/dev/.claude/plans/retry.md"
+  },
+  "tool_use_id": "toolu_02"
+}

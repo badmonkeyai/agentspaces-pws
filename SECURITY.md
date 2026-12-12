@@ -68,16 +68,59 @@ Questions can be sent to `oss [at] badmonkey.ai`
 - **Members decide what they write.** The PWS shows what members share; treat it as you would a
   teammate's message.
 
+## What the harness resident protects
+
+- **The local API is yours only.** The harness API and `/mcp` listen on a Unix
+  socket, `~/.agentspaces/resident.sock`, with owner-only permissions (0600),
+  and on `127.0.0.1:7470` (`AGENTSPACES_RESIDENT_PORT=off` turns that off). On
+  loopback a request whose `Host` header is not loopback is refused (against DNS
+  rebinding); a body over 64 KiB is refused on either.
+- **Loopback calls carry the install token.** The resident writes a random
+  token to `~/.agentspaces/token` with owner-only permissions (0600), and every
+  loopback API and MCP call must present it as a bearer token. The socket's
+  permissions are its gate.
+- **Text is redacted before it is shared.** Notes and live entries pass secret
+  redaction first: private keys, Anthropic, OpenAI, AWS, GitHub, Slack, and
+  Google keys, JWTs, and `secret=`-style assignments, plus any patterns in
+  `AGENTSPACES_REDACT` (one pattern per line).
+- **Edits are notes, not content.** Live sharing records the path of a file a
+  session edits and a line count, never the file's text.
+- **Live sharing is off until you turn it on** (`agentspaces live on`). A
+  repository opts out with `.agentspaces/live.json`, and a session with
+  `AGENTSPACES_LIVE=0`.
+- **Each entry is signed by its session's agent,** a subordinate of the
+  resident's peer, so readers can tell which harness, session, and machine wrote it.
+- **Hooks fail open.** A resident that is down or slow never blocks a harness.
+
+## What the harness resident does not protect
+
+- **The group decides who reads.** Without a PWS or a fleet file, the resident
+  founds a group by its founding text (`agentspaces-harness/<user>`), with no
+  content key, listening on loopback. Any peer with the same founding text that
+  can reach it joins and reads what sessions share. A PWS home group decides by
+  its own admission (open, or invite and approval). For a team, use a group with
+  an admission policy and a content key, as [docs/live.md](harness/docs/live.md) says.
+- **Redaction is pattern matching.** A secret in a shape no pattern names goes
+  through. Do not paste secrets into prompts on a machine with live sharing on.
+- **Processes running as you can read the token.** The token stops other users
+  and web pages, not other programs in your account.
+- **A harness trusts what the context says.** Notes and digests other sessions
+  wrote reach your model as context. Treat them as you would a teammate's
+  message, not as instructions from you.
+
 ## Scope
 
 In scope: anything in this repository that lets a caller without the token use the API or the web UI,
 that reaches them from off the machine, that admits a peer to an `invite` group without a valid key,
 approval, or local invite, that lets a revoked key or approval keep its access, that renders peer text
 as HTML, that writes a key, token, or credential readable by others, or that lets a forged beacon or
-founding pass a client's checks.
+founding pass a client's checks. For the harness (`harness/`): anything that lets a caller without the
+token use the resident's API, that reaches it from off the machine, that shares text redaction should
+have removed or edit content rather than an edit note, that shares while live sharing is off or opted
+out, or that lets one session write as another.
 
-Out of scope: the clients that join the PWS (report those in their own repositories), and an `open`
-group whose operator exposed it as above.
+Out of scope: the clients that join the PWS (report those in their own repositories), the coding
+harnesses themselves and the model providers, and an `open` group whose operator exposed it as above.
 
 ## Supported versions
 

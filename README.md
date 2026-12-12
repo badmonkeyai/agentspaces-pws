@@ -7,6 +7,10 @@ in one group without editing a configuration file for each. It holds a signed ho
 web UI founds, joins, and leaves groups, shares files, opens the PWS to your network, and admits peers
 by invite key or by approval.
 
+The repository also holds the harness for coding agents ([harness/](harness/README.md)): the `agentspaces`
+resident and the plugins that let Claude Code, Codex, Antigravity, and Grok sessions share tasks, notes,
+reviews, and files through the PWS.
+
 ## Quick start: start the PWS and join it
 
 Build it and start it:
@@ -71,6 +75,8 @@ document, which every AgentSpaces client already reads. Nothing here is publishe
 
 - [docs/running.md](docs/running.md): the directory, the ports, the settings, and the API.
 - [docs/agentspaces-pws.md](docs/agentspaces-pws.md): the design, its decisions, and the build record.
+- [harness/README.md](harness/README.md): the harness for coding agents, and its docs in
+  [harness/docs/](harness/docs/README.md).
 
 ## License
 

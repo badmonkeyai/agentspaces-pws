@@ -1,0 +1,18 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/fixture-conversation",
+  "continuationActive": false,
+  "conversationId": "fixture-conversation",
+  "cwd": "/workspace/project",
+  "error": "",
+  "executionNum": 0,
+  "fullyIdle": true,
+  "hookEventName": "Stop",
+  "lastUserInput": "Create a file named hello.txt containing the single word hi, then reply done.",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "fixture-conversation",
+  "terminationReason": "NO_TOOL_CALL",
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/fixture-conversation/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/workspace/project"
+  ]
+}

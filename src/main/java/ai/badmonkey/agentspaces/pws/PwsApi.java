@@ -213,6 +213,11 @@ final class PwsApi {
             row.put("writer", entry.issuer() == null ? "" : entry.issuer().toString());
             row.put("attestation", entry.attestation() == null ? "" : entry.attestation().name());
             row.put("issued", entry.issued() == null ? "" : entry.issued().toString());
+            // When it was written, as a time, and its one line (a note's title, a task's title, a result's
+            // summary): what a person reads before opening the value.
+            if (entry.issued() != null) {
+                row.put("at", Instant.ofEpochMilli(entry.issued().physical()).toString());
+            }
             if (entry.lease() != null) {
                 row.put("leaseExpires", Instant.ofEpochMilli(entry.lease().expiresAtMillis()).toString());
             }
@@ -232,7 +237,9 @@ final class PwsApi {
             if (entry.tags() != null) {
                 entry.tags().forEach(tags::put);
             }
-            row.set("value", valueOf(entry.value()));
+            JsonNode value = valueOf(entry.value());
+            row.put("summary", ActivityView.summary(value, entry.type()));
+            row.set("value", value);
         }
         return out;
     }
@@ -367,7 +374,7 @@ final class PwsApi {
         return record.payload() == null ? 0 : record.payload().length;
     }
 
-    private static JsonNode valueOf(Object value) {
+    static JsonNode valueOf(Object value) {
         try {
             return VALUES.valueToTree(value);
         } catch (IllegalArgumentException e) {

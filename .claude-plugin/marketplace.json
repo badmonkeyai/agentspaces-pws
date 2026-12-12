@@ -1,0 +1,17 @@
+{
+  "name": "agentspaces",
+  "owner": {
+    "name": "Bad Monkey, Inc.",
+    "url": "https://badmonkey.ai"
+  },
+  "metadata": {
+    "description": "AgentSpaces plugins for coding harnesses"
+  },
+  "plugins": [
+    {
+      "name": "agentspaces",
+      "source": "./harness/plugins/claude-code",
+      "description": "Shared memory, fleet context, and peer discovery for Claude Code sessions on an AgentSpaces fleet"
+    }
+  ]
+}

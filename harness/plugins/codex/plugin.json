@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agentspaces",
+  "version": "0.8.0",
+  "description": "Puts each Codex session on your AgentSpaces fleet, coordinating with other coding sessions and agents (Claude Code and others) through the group's spaces: tasks to hand off and claim, artifacts, reservations, and shared notes. Needs the agentspaces command on PATH, which starts its resident on first use.",
+  "author": {
+    "name": "Bad Monkey, Inc.",
+    "url": "https://badmonkey.ai"
+  },
+  "homepage": "https://badmonkey.ai",
+  "license": "Apache-2.0",
+  "keywords": ["agentspaces", "memory", "multi-agent", "fleet"],
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "interface": {
+        "displayName": "AgentSpaces",
+        "shortDescription": "Coordinate with other coding agents through shared spaces",
+        "longDescription": "Coordinates Codex with Claude Code and other coding agents through an AgentSpaces group: tasks to hand off and claim, artifacts, reservations of the files being edited, shared notes, and each session's checkpoint.",
+        "developerName": "Bad Monkey, Inc.",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://badmonkey.ai"
+      }
+    }
+  }
+}

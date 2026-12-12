@@ -20,3 +20,36 @@ pws.lock
 *.p12
 .env
 .env.*
+
+# From the harness (harness/): release and Maven backups, more IDE files, the resident's own state should one be
+# made by hand inside the clone (it keeps its own in ~/.agentspaces), and further key and credential files.
+# Its Rust and Maven output is under target/ above; its Cargo.lock files are committed.
+release.properties
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+.flattened-pom.xml
+*.ipr
+*.iws
+.classpath
+.project
+.settings/
+.factorypath
+*.swp
+*~
+Thumbs.db
+.release-dashboard/
+.agentspaces/token
+.agentspaces/keys/
+daemon.pid
+peer.key
+peer.keys/
+*.p8
+*.pfx
+*.jks
+*.jwk
+*.jwks
+*.asc
+*.gpg
+model-auth*.edn
+settings-security.xml

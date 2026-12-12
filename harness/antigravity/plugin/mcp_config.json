@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agentspaces": {
+      "command": "agentspaces",
+      "args": [
+        "mcp",
+        "--harness",
+        "antigravity"
+      ]
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "cwd": "/workspace/project",
+  "hookEventName": "pre_tool_use",
+  "hook_event_name": "PreToolUse",
+  "permissionMode": "default",
+  "permission_mode": "default",
+  "sessionId": "fixture-session",
+  "session_id": "fixture-session",
+  "timestamp": "2026-12-12T19:57:42.865247+00:00",
+  "toolInput": {
+    "content": "hi\n",
+    "file_path": "/workspace/project/hello.txt"
+  },
+  "toolInputTruncated": false,
+  "toolName": "write",
+  "toolUseId": "call-1",
+  "tool_input": {
+    "content": "hi\n",
+    "file_path": "/workspace/project/hello.txt"
+  },
+  "tool_name": "write",
+  "tool_use_id": "call-1",
+  "transcriptPath": "/home/user/.grok/agent-host/projects/private-tmp-grok-capture-work/agent-transcripts/fixture-session/fixture-session.jsonl",
+  "transcript_path": "/home/user/.grok/agent-host/projects/private-tmp-grok-capture-work/agent-transcripts/fixture-session/fixture-session.jsonl",
+  "workspaceRoot": "/workspace/project"
+}

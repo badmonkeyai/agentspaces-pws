@@ -1,0 +1,17 @@
+{
+  "name": "agentspaces",
+  "version": "0.8.0",
+  "description": "Puts each Claude Code session on your AgentSpaces fleet, coordinating with other coding sessions and agents (Codex and others) through the group's spaces: tasks to hand off and claim, artifacts, reservations, and shared notes, plus the fleet's context at session start. Needs the agentspaces command on PATH, which starts its resident on first use.",
+  "author": {
+    "name": "Bad Monkey, Inc.",
+    "url": "https://badmonkey.ai"
+  },
+  "homepage": "https://badmonkey.ai",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agentspaces",
+    "memory",
+    "multi-agent",
+    "fleet"
+  ]
+}

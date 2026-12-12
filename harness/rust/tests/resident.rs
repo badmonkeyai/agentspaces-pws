@@ -1,0 +1,1005 @@
+// Copyright 2026 Bad Monkey, Inc.
+// Author: Al Baker
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The resident end to end, as the Java end-to-end suite drives the Java daemon: the `agentspaces`
+//! binary runs a resident in a scratch home (a group of its own on loopback, no PWS), and the same binary
+//! runs the hooks and the MCP bridge against it over its socket. Then a hook with no resident starts one
+//! (PWS-H-02). Loopback only, no model.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const BIN: &str = env!("CARGO_BIN_EXE_agentspaces");
+
+struct Scratch {
+    dir: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("agentspaces-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
+        std::fs::write(dir.join("repo/.git/config"), "[remote \"origin\"]\n\turl = git@github.com:acme/app.git\n").unwrap();
+        Scratch { dir: dir.canonicalize().unwrap() }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.join("home")
+    }
+
+    fn repo(&self) -> String {
+        self.dir.join("repo").to_string_lossy().into_owned()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", &self.dir)
+            .env("USER", "tester")
+            .env("AGENTSPACES_HOME", self.home())
+            .env("AGENTSPACES_PWS", "off")
+            .env("AGENTSPACES_RESIDENT_PORT", "off")
+            .env("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")
+            .env("AGENTSPACES_LIVE_DEFAULT", "on");
+        command
+    }
+
+    fn run(&self, args: &[&str], stdin: &str) -> (i32, String) {
+        let mut child = self.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+    }
+
+    fn hook(&self, harness: &str, event: &str, payload: Value) -> String {
+        self.run(&["hook", harness, event], &payload.to_string()).1
+    }
+
+    fn socket(&self) -> PathBuf {
+        agentspaces_harness::resident::socket_path(&self.home())
+    }
+
+    fn wait_for_socket(&self, within: Duration) -> Duration {
+        let started = Instant::now();
+        while !self.socket().exists() {
+            assert!(started.elapsed() < within, "no resident socket within {within:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        started.elapsed()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn stop(mut child: Child) {
+    let _ = Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
+    let _ = child.wait();
+}
+
+fn context_of(reply: &str) -> String {
+    let value: Value = serde_json::from_str(reply).unwrap_or_else(|_| panic!("not JSON: {reply:?}"));
+    value["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn two_harnesses_share_sessions_notes_and_live_work_through_the_resident() {
+    let s = Scratch::new("resident-e2e");
+    let resident = s.command(&["resident"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let up = s.wait_for_socket(Duration::from_secs(30));
+    eprintln!("measured: resident with a group of its own answered on its socket in {} ms", up.as_millis());
+    let repo = s.repo();
+
+    // SessionStart: the second session's context names the first.
+    let claude = context_of(&s.hook("claude-code", "SessionStart",
+        json!({"session_id": "6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d", "cwd": repo, "source": "startup"})));
+    assert!(claude.contains("AgentSpaces fleet context (group harness)"));
+    assert!(claude.contains("harness-claude-code-6f1c2a9e"));
+    let started = Instant::now();
+    let codex = context_of(&s.hook("codex", "SessionStart", json!({"session_id": "thr_123", "cwd": repo, "source": "startup"})));
+    eprintln!("measured: a SessionStart hook through the socket took {} ms", started.elapsed().as_millis());
+    assert!(codex.contains("harness-codex-thr123"));
+    assert!(codex.contains("Other sessions in this repository (1):"));
+    assert!(codex.contains("claude-code session 6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d"));
+
+    // Live work: Codex plans, patches, and concludes; Claude Code edits the same file and is warned.
+    s.hook("codex", "PostToolUse", json!({"session_id": "thr_123", "cwd": repo, "tool_name": "update_plan",
+        "tool_input": {"plan": [{"step": "Write a failing test", "status": "completed"},
+                                {"step": "Add a lock", "status": "in_progress"}]}}));
+    s.hook("codex", "PreToolUse", json!({"session_id": "thr_123", "cwd": repo, "tool_name": "apply_patch",
+        "tool_input": {"command": "*** Begin Patch\n*** Update File: src/Upload.java\n+lock\n*** End Patch"}}));
+    // It patched a file and left nothing for the group: its first stop is held back (Codex continues with
+    // the reason as its prompt); the continued turn's stop passes.
+    let held: Value = serde_json::from_str(&s.hook("codex", "Stop", json!({"session_id": "thr_123", "cwd": repo,
+        "last_assistant_message": "Added a lock around the upload counter."}))).unwrap();
+    assert_eq!(held["decision"], "block");
+    assert!(held["reason"].as_str().unwrap().contains("space_put"), "{held}");
+    assert_eq!(s.hook("codex", "Stop", json!({"session_id": "thr_123", "cwd": repo, "stop_hook_active": true,
+        "last_assistant_message": "Added a lock around the upload counter."})), "{}");
+    let warning = context_of(&s.hook("claude-code", "PreToolUse", json!({"session_id": "6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d",
+        "cwd": repo, "tool_name": "Edit", "tool_input": {"file_path": format!("{repo}/src/Upload.java"),
+        "old_string": "a", "new_string": "b"}})));
+    assert!(warning.contains("src/Upload.java is also being edited by codex session thr_123"), "{warning}");
+    let digest = context_of(&s.hook("claude-code", "UserPromptSubmit", json!({"session_id": "6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d",
+        "cwd": repo, "prompt": "go on"})));
+    assert!(digest.contains("since your last prompt"));
+    assert!(digest.contains("codex harness-codex-thr123 concluded: Added a lock around the upload counter."), "{digest}");
+
+    // The MCP bridge: Codex shares a note, which Claude Code's next context lists.
+    let messages = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+               "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        json!({"jsonrpc": "2.0", "id": 9, "method": 5}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "space_put", "arguments": {
+               "title": "UploadTest is flaky in parallel", "text": "It shares a counter. Key AKIAABCDEFGHIJKLMNOP leaked.",
+               "tags": ["gotcha", "tests"]}}}),
+    ];
+    let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
+    let (code, out) = s.run(&["mcp", "--harness", "codex", "--project", &repo], &input);
+    assert_eq!(code, 0);
+    let answers: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(answers.len(), 4, "no answer to the notification, one to every request: {out}");
+    let bad_method = answers.iter().find(|a| a["id"] == 9).unwrap();
+    assert_eq!(bad_method["error"]["code"], -32600, "a non-string method is answered");
+    let answers: Vec<Value> = answers.into_iter().filter(|a| a["id"] != 9).collect();
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "agentspaces-harness");
+    let tools: Vec<&str> = answers[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(["space_put", "space_search", "space_get", "peer_discover"].iter().all(|t| tools.contains(t)));
+    let put: Value = serde_json::from_str(answers[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(put["agent"], "harness-codex-thr123");
+    assert_eq!(put["repo"], "git@github.com:acme/app.git");
+    assert_eq!(put["redactions"], 1);
+    assert_eq!(put["attestation"], "AGENT_ATTESTED");
+    let again = context_of(&s.hook("claude-code", "SessionStart",
+        json!({"session_id": "6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d", "cwd": repo, "source": "resume"})));
+    assert!(again.contains("Notes for this repository, newest first (1):"));
+    assert!(again.contains("[gotcha, tests] UploadTest is flaky in parallel"));
+    assert!(again.contains("codex, agent harness-codex-thr123"));
+    let (_, found) = s.run(&["note", "search", "flaky upload"], "");
+    let found: Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["notes"][0]["title"], "UploadTest is flaky in parallel");
+    assert!(found["notes"][0]["text"].as_str().unwrap().contains("[REDACTED:aws-access-key]"));
+
+    // The live view, and the end of a session.
+    let (_, live) = s.run(&["live", "sessions", "--repo", "git@github.com:acme/app.git"], "");
+    let live: Value = serde_json::from_str(&live).unwrap();
+    let codex_view = live["sessions"].as_array().unwrap().iter().find(|v| v["session"] == "thr_123").unwrap();
+    assert_eq!(codex_view["lastTurn"], "Added a lock around the upload counter.");
+    assert_eq!(codex_view["plan"]["steps"], json!(["completed: Write a failing test", "in_progress: Add a lock"]));
+    assert_eq!(s.hook("codex", "SessionEnd", json!({"session_id": "thr_123"})), "");
+    let (code, status) = s.run(&["status"], "");
+    assert_eq!(code, 0);
+    assert!(status.contains("sessions 1") && status.contains("harness-claude-code-6f1c2a9e"), "{status}");
+    assert!(status.starts_with("resident unix:"), "{status}");
+    assert!(s.socket().starts_with("/tmp/"), "this scratch home is too long for a socket inside it");
+    stop(resident);
+    assert!(!s.socket().exists(), "a stopped resident removes its socket");
+}
+
+#[test]
+fn a_hook_that_finds_no_resident_starts_one_and_goes_on() {
+    let s = Scratch::new("resident-autostart");
+    s.run(&["--version"], ""); // the first launch in a test process is slow on macOS; measure the second
+    let started = Instant::now();
+    let out = s.hook("claude-code", "SessionStart", json!({"session_id": "s-1", "cwd": s.repo(), "source": "startup"}));
+    let hook_took = started.elapsed();
+    assert_eq!(out, "", "the first hook fails open");
+    eprintln!("measured: the hook that started a resident returned in {} ms", hook_took.as_millis());
+    // Goal: the hook does not wait for the resident; typical 5 to 15 ms (2026-11-26); out of bounds past 1 s.
+    assert!(hook_took < Duration::from_secs(1), "the hook did not wait for the resident: {hook_took:?}");
+    let up = s.wait_for_socket(Duration::from_secs(30));
+    eprintln!("measured: the started resident answered {} ms after the hook returned", up.as_millis());
+    let context = context_of(&s.hook("claude-code", "SessionStart", json!({"session_id": "s-1", "cwd": s.repo(), "source": "resume"})));
+    assert!(context.contains("This session is fleet agent harness-claude-code-s1."));
+    // A resident a hook started has no terminal: its log goes to a file under its home, rolled at 10 MB.
+    assert!(s.home().join("logs").join("resident.log").exists(), "the resident writes its log file");
+    assert!(s.home().join("logs").join("resident.out").exists(), "its raw output has a file of its own");
+    assert!(!s.home().join("resident.log").exists(), "no log outside the rolled one grows");
+    let address: Value = serde_json::from_str(&std::fs::read_to_string(s.home().join("resident.json")).unwrap()).unwrap();
+    let pid = address["pid"].as_u64().unwrap().to_string();
+    let _ = Command::new("kill").args(["-TERM", &pid]).status();
+    let gone = Instant::now();
+    while s.socket().exists() && gone.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!s.socket().exists());
+    let _ = Path::new(&pid);
+}
+
+/// PWS-H-07: a resident that started without a personal workspace moves to the group one offers later,
+/// keeping its sessions (ids, start times), with their presence in the new group and agent-attested. The
+/// two groups here are founded on loopback; the run in tools/conformance/pws (`late`) moves to a real PWS.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resident_moves_to_a_new_group_keeping_its_sessions() {
+    use agentspaces::space::Template;
+    use agentspaces_harness::Env;
+    use agentspaces_harness::records::Presence;
+    use agentspaces_harness::resident::{join, Resident, SessionRequest, Settings};
+
+    let base = Scratch::new("resident-move");
+    let env = |user: &str| {
+        Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", user), ("AGENTSPACES_PWS", "off"),
+                 ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")])
+    };
+    let (home_a, home_b) = (base.dir.join("a"), base.dir.join("b"));
+    let a = join::join(&home_a, &env("alice"), Duration::from_secs(30)).await.unwrap();
+    let b = join::join(&home_b, &env("bob"), Duration::from_secs(30)).await.unwrap();
+    let group_b = b.fleet.peer().group_id().to_string();
+    let resident = Resident::new(a.fleet.clone(), a.group_name.clone(), a.source.clone(), Settings::new(home_a)).unwrap();
+    for (harness, id) in [("claude-code", "6f1c2a9e-0b3d"), ("codex", "thr_123")] {
+        resident.register(SessionRequest { harness: harness.into(), session_id: id.into(), cwd: Some(base.repo()),
+            repo: Some("git@github.com:acme/app.git".into()), capabilities: vec!["java".into()], ..Default::default() })
+            .await.unwrap();
+    }
+    let before = resident.sessions().await;
+    let group_a = resident.fleet().peer().group_id().to_string();
+
+    let started = Instant::now();
+    let old = resident.move_to(b).await;
+    eprintln!("measured: two sessions moved to another group in {} ms", started.elapsed().as_millis());
+    old.close().await.unwrap();
+
+    assert_eq!(resident.fleet().peer().group_id(), group_b);
+    assert_ne!(group_a, group_b);
+    let after = resident.sessions().await;
+    assert_eq!(after.iter().map(|s| &s.session_id).collect::<Vec<_>>(), before.iter().map(|s| &s.session_id).collect::<Vec<_>>());
+    assert_eq!(after.iter().map(|s| s.registered).collect::<Vec<_>>(), before.iter().map(|s| s.registered).collect::<Vec<_>>(),
+               "each session keeps its start");
+    let presence = resident.fleet().space("harness-presence")
+        .read_all_typed::<Presence>(&Template::of::<Presence>(), 16).await.unwrap();
+    let mut sessions: Vec<String> = presence.iter().map(|p| p.value().session.clone()).collect();
+    sessions.sort();
+    assert_eq!(sessions, ["6f1c2a9e-0b3d", "thr_123"], "presence written in the new group");
+    assert!(presence.iter().all(|p| p.view().attestation().as_str() == "AGENT_ATTESTED"));
+    for p in &presence {
+        let original = before.iter().find(|s| s.session_id == p.value().session).unwrap();
+        assert_eq!(p.value().since, original.registered, "the presence keeps the session's start");
+        assert_eq!(p.value().capabilities, ["java"]);
+    }
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
+/// One `operationId`, two writes at once: one note, the second answer marked a duplicate (the Java
+/// OperationLog is synchronized around the write; the adversarial review found the Rust check-then-act).
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_writes_of_one_operation_make_one_note() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{join, notes, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-opid");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "op"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let resident = std::sync::Arc::new(
+        Resident::new(joined.fleet.clone(), joined.group_name, joined.source, Settings::new(base.dir.join("h"))).unwrap());
+    let (session, _) = resident.register(SessionRequest { harness: "codex".into(), session_id: "s1".into(), ..Default::default() })
+        .await.unwrap();
+    let put = || notes::Put { title: Some("once".into()), operation_id: Some("op-1".into()), ..Default::default() };
+    let (a, b) = tokio::join!(notes::put(&resident, &session, put()), notes::put(&resident, &session, put()));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.0.note["id"], b.0.note["id"], "both answer the same note");
+    assert!(a.1 != b.1, "exactly one is the duplicate");
+    assert_eq!(notes::search(&resident, None, &[], None, 10).await.len(), 1);
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
+/// D6, D7, D11 through the tools' code: two residents in one group. Session A publishes a task with an input
+/// artifact; session B, on the other resident, sees it as another machine's, claims it (a second claim is
+/// refused), fetches the input under its directory, reports progress, and completes it with an artifact of
+/// its own; A's inbox has the result, and A reads B's artifact, every piece verified. A reservation refuses a
+/// second session, and files outside a session's directory are never shared.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_residents_hand_off_a_task_with_artifacts() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{content, coord, join, Resident, SessionRequest, Settings};
+
+    let base = Scratch::new("resident-tasks");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let env_a = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "alice"), ("AGENTSPACES_PWS", "off"),
+                         ("AGENTSPACES_RESIDENT_LISTEN", &format!("tcp://127.0.0.1:{port}"))]);
+    let (home_a, home_b) = (base.dir.join("a"), base.dir.join("b"));
+    let a = join::join(&home_a, &env_a, Duration::from_secs(30)).await.unwrap();
+    let env_b = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "bob"), ("AGENTSPACES_PWS", "off"),
+                         ("ASPACE_GROUP", "agentspaces-harness/alice"), ("ASPACE_SEEDS", &format!("tcp://127.0.0.1:{port}")),
+                         ("ASPACE_PROFILE", "dev-local")]);
+    let b = join::join(&home_b, &env_b, Duration::from_secs(30)).await.unwrap();
+    assert_eq!(a.fleet.peer().group_id(), b.fleet.peer().group_id(), "one group");
+    let ra = Resident::new(a.fleet.clone(), a.group_name.clone(), a.source.clone(), Settings::new(home_a)).unwrap();
+    let rb = Resident::new(b.fleet.clone(), b.group_name.clone(), b.source.clone(), Settings::new(home_b)).unwrap();
+    let (dir_a, dir_b) = (base.dir.join("work-a"), base.dir.join("work-b"));
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let repo = "git@github.com:acme/app.git";
+    let session = |dir: &std::path::Path, id: &str| SessionRequest { harness: "claude-code".into(), session_id: id.into(),
+        cwd: Some(dir.to_string_lossy().into_owned()), repo: Some(repo.into()), ..Default::default() };
+    let (sa, _) = ra.register(session(&dir_a, "sess-a")).await.unwrap();
+    let (sb, _) = rb.register(session(&dir_b, "sess-b")).await.unwrap();
+    let (sb2, _) = rb.register(session(&dir_b, "sess-b2")).await.unwrap();
+
+    // A shares an input and hands off the work.
+    std::fs::write(dir_a.join("failing.log"), "upload retry: expected 3 attempts, got 1\n".repeat(200)).unwrap();
+    let input = content::publish(&ra, &sa, "failing.log", None, None, Some("log".into())).await.unwrap();
+    let root_in = input["root"].as_str().unwrap().to_string();
+    assert!(content::publish(&ra, &sa, "/etc/hosts", None, None, None).await.is_err(), "nothing outside the directory");
+    let task = coord::publish(&ra, &sa, coord::Publish { title: "Fix the upload retry".into(),
+        brief: Some("Retries stop after one attempt; see the log.".into()), acceptance: Some("UploadTest passes".into()),
+        inputs: vec![root_in.clone()], ..Default::default() }).await.unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+    assert_eq!(task["fromThisMachine"], true);
+
+    // B sees it as another machine's task, claims it, and a second claim is refused.
+    let started = Instant::now();
+    let seen = loop {
+        let listed = coord::list(&rb, None, None, Some(repo), 10).await.unwrap();
+        if let Some(t) = listed["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id.as_str()) {
+            break t.clone();
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the task reaches the other resident");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    eprintln!("measured: a task reached the other resident in {} ms", started.elapsed().as_millis());
+    assert_eq!(seen["fromThisMachine"], false);
+    assert!(seen["trust"].as_str().unwrap().contains("ask before acting"));
+    let claimed = coord::claim(&rb, &sb, None, &id, None).await.unwrap();
+    assert_eq!(claimed["claimed"], true);
+    assert!(coord::claim(&rb, &sb2, None, &id, None).await.is_err(), "one claimant");
+
+    // B fetches the input, works, and finishes with its own artifact.
+    let fetched = content::fetch(&rb, &sb, &root_in, Some("input.log"), false).await.unwrap();
+    assert_eq!(std::fs::read_to_string(dir_b.join("input.log")).unwrap(), std::fs::read_to_string(dir_a.join("failing.log")).unwrap());
+    assert!(fetched["bytes"].as_u64().unwrap() > 0);
+    assert!(content::fetch(&rb, &sb, &root_in, Some("input.log"), false).await.is_err(), "no silent overwrite");
+    assert!(content::fetch(&rb, &sb, &root_in, Some("../escape.log"), false).await.is_err(), "nothing saved outside");
+    coord::update(&rb, &sb, None, &id, coord::Update { status: "progress".into(), note: Some("found it".into()), percent: Some(50),
+        ..Default::default() }).await.unwrap();
+    std::fs::write(dir_b.join("fix.diff"), "- attempts = 1\n+ attempts = 3\n").unwrap();
+    let out = content::publish(&rb, &sb, "fix.diff", None, Some(id.clone()), Some("diff".into())).await.unwrap();
+    let root_out = out["root"].as_str().unwrap().to_string();
+    let done = coord::update(&rb, &sb, None, &id, coord::Update { status: "completed".into(), note: Some("retry count fixed".into()),
+        artifacts: vec![root_out.clone()], tests: Some("UploadTest 4/4".into()), ..Default::default() }).await.unwrap();
+    assert_eq!(done["status"], "completed");
+    assert!(coord::update(&rb, &sb, None, &id, coord::Update { status: "progress".into(), ..Default::default() }).await.is_err(),
+            "a finished task is no longer held");
+
+    // A's inbox has the result; A reads B's artifact.
+    let started = Instant::now();
+    let result = loop {
+        let inbox = coord::inbox(&ra, &sa, None, true).await.unwrap();
+        if let Some(r) = inbox["results"].as_array().unwrap().first() {
+            break r.clone();
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the result reaches the publisher");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(result["task"], id.as_str());
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["artifacts"][0], root_out.as_str());
+    assert_eq!(result["attestation"], "AGENT_ATTESTED");
+    let open = coord::list(&ra, None, None, Some(repo), 10).await.unwrap();
+    assert!(open["tasks"].as_array().unwrap().iter().all(|t| t["id"] != id.as_str()), "the task retired with its result");
+    let read = content::read(&ra, &root_out, 100, 0).await.unwrap();
+    assert_eq!(read["text"], "- attempts = 1\n+ attempts = 3\n");
+    let listed = content::list(&ra, Some(&id), Some("diff"), None, 10).await.unwrap();
+    assert_eq!(listed["artifacts"].as_array().unwrap().len(), 1, "the artifact names its task and kind");
+
+    // A reservation refuses a second session, until released.
+    let held = coord::reserve(&ra, &sa, "src/upload.rs", Some("retry fix".into()), None).await.unwrap();
+    let started = Instant::now();
+    loop {
+        if coord::reserve(&rb, &sb, &format!("{}/src/upload.rs", dir_a.display()), None, None).await.is_err() {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the reservation reaches the other resident");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    coord::release(&ra, &sa, held["id"].as_str().unwrap()).await.unwrap();
+
+    // D13: A creates a space for the work; B finds it, and both use it for tasks and notes.
+    use agentspaces_harness::resident::{created, notes};
+    let made = created::create(&ra, &sa, "team-upload-retry", "The upload retry work", vec![]).await.unwrap();
+    assert_eq!(made["created"], true);
+    assert_eq!(created::create(&ra, &sa, "team-upload-retry", "again", vec![]).await.unwrap()["created"], false,
+               "an existing name answers the existing space");
+    assert!(created::create(&ra, &sa, "harness-notes", "shadow", vec![]).await.is_err(), "only team- names");
+    let started = Instant::now();
+    loop {
+        let listed = created::list(&rb).await.unwrap();
+        if listed["spaces"].as_array().unwrap().iter().any(|s| s["name"] == "team-upload-retry") {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the created space reaches the other resident");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let in_team = coord::publish(&rb, &sb, coord::Publish { title: "Add a backoff test".into(), brief: Some("b".into()),
+        space: Some("team-upload-retry".into()), ..Default::default() }).await.unwrap();
+    assert!(coord::publish(&rb, &sb, coord::Publish { title: "x".into(), space: Some("team-nope".into()),
+        ..Default::default() }).await.is_err(), "a space must be created first");
+    let (note, _) = notes::put(&rb, &sb, notes::Put { title: Some("Backoff is exponential".into()),
+        space: Some("team-upload-retry".into()), ..Default::default() }).await.unwrap();
+    let started = Instant::now();
+    loop {
+        let tasks = coord::list(&ra, Some("team-upload-retry"), None, None, 10).await.unwrap();
+        let found = notes::search_in(&ra, "team-upload-retry", None, &[], None, 10).await;
+        if tasks["tasks"].as_array().unwrap().iter().any(|t| t["id"] == in_team["id"]) && found.iter().any(|n| n["id"] == note.note["id"]) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the created space's task and note reach the other resident");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let default_tasks = coord::list(&ra, None, None, None, 50).await.unwrap();
+    assert!(default_tasks["tasks"].as_array().unwrap().iter().all(|t| t["id"] != in_team["id"]), "kept apart from the task space");
+
+    for r in [&ra, &rb] {
+        r.close().await;
+        let _ = r.fleet().close().await;
+    }
+}
+
+/// Every prompt is told what the group holds for it: a note that bears on the prompt (ranked by meaning,
+/// above the floor), the open tasks, and the habit; an unrelated prompt gets the habit without the note.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_prompt_is_told_the_notes_that_bear_on_it_and_the_habit() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{context, coord, join, notes, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-nudge");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "nudge"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, Settings::new(base.dir.join("h"))).unwrap();
+    let repo = "git@github.com:acme/app.git";
+    let (session, _) = resident.register(SessionRequest { harness: "claude-code".into(), session_id: "s1".into(),
+        cwd: Some(base.repo()), repo: Some(repo.into()), ..Default::default() }).await.unwrap();
+    notes::put(&resident, &session, notes::Put { title: Some("UploadTest is flaky in parallel".into()),
+        text: Some("It shares a temp directory; run it with forkCount=1.".into()), ..Default::default() }).await.unwrap();
+    coord::publish(&resident, &session, coord::Publish { title: "Split UploadTest".into(), brief: Some("b".into()),
+        ..Default::default() }).await.unwrap();
+
+    let started = Instant::now();
+    let related = context::prompt_nudge(&resident, &session, Some("why does the upload test fail in parallel?")).await;
+    eprintln!("measured: the prompt block took {} ms", started.elapsed().as_millis());
+    assert!(related.contains("UploadTest is flaky in parallel"), "{related}");
+    assert!(related.contains("Work in the open"), "the habit rides on every prompt: {related}");
+    // An open task that bears on the prompt is offered to claim, with its id.
+    let parallel = coord::publish(&resident, &session, coord::Publish { title: "Make UploadTest pass in parallel".into(),
+        brief: Some("UploadTest fails when tests run in parallel; give each run its own temp directory.".into()),
+        ..Default::default() }).await.unwrap();
+    let offered = context::prompt_nudge(&resident, &session, Some("why does the upload test fail in parallel?")).await;
+    assert!(offered.contains("Open tasks that may be this work") && offered.contains(parallel["id"].as_str().unwrap()),
+            "{offered}");
+    assert!(offered.contains("claim it (task_claim)"), "{offered}");
+    let unrelated = context::prompt_nudge(&resident, &session, Some("rename the logging module")).await;
+    assert!(!unrelated.contains("UploadTest is flaky"), "an unrelated prompt gets no note: {unrelated}");
+    assert!(unrelated.contains("space_put notes"));
+    assert!(!unrelated.contains("Open tasks that may be this work"), "{unrelated}");
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
+/// Review requests (harness-reviews): another harness gets the first refusal for the grace, the requester's
+/// own harness waits it out, one agent takes each request, the verdict reaches the requester's inbox, and a
+/// request no other harness took is reviewed by its requester after the grace.
+#[tokio::test(flavor = "multi_thread")]
+async fn harnesses_review_each_others_work_first() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{context, coord, join, reviews, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-reviews");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "review"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let mut settings = Settings::new(base.dir.join("h"));
+    let grace = Duration::from_secs(3);
+    settings.review_grace = grace;
+    let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap();
+    let repo = "git@github.com:acme/app.git";
+    let session = |harness: &str, id: &str| SessionRequest { harness: harness.into(), session_id: id.into(),
+        cwd: Some(base.repo()), repo: Some(repo.into()), ..Default::default() };
+    let (claude, _) = resident.register(session("claude-code", "c1")).await.unwrap();
+    let (claude2, _) = resident.register(session("claude-code", "c2")).await.unwrap();
+    let (codex, _) = resident.register(session("codex", "x1")).await.unwrap();
+
+    let asked = reviews::request(&resident, &claude, reviews::Request { title: "Retry uploads three times".into(),
+        brief: "UploadClient.retry now tries three times; run UploadTest.".into(),
+        criteria: Some("three attempts, backoff doubles".into()), commits: vec!["abc123".into()], ..Default::default() })
+        .await.unwrap();
+    let id = asked["id"].as_str().unwrap().to_string();
+    assert_eq!(asked["yours"], true);
+    assert!(asked["claimable"].as_str().unwrap().starts_with("after"), "{asked}");
+
+    // Within the grace: the requester and its harness wait; the other harness is offered it and may take it.
+    let same = reviews::claim(&resident, &claude2, &id).await.unwrap_err();
+    assert!(same.message.contains("another harness"), "{}", same.message);
+    assert!(reviews::claim(&resident, &claude, &id).await.is_err(), "the requester waits too");
+    assert!(reviews::claimable(&resident, &claude2).await.is_empty());
+    let offered = context::prompt_nudge(&resident, &codex, Some("anything")).await;
+    assert!(offered.contains("Review requests you may take") && offered.contains(&id), "{offered}");
+    let listed = reviews::list(&resident, &codex, Some(repo)).await.unwrap();
+    assert_eq!(listed["requests"][0]["claimable"], "now");
+    assert_eq!(listed["requests"][0]["requestedBy"], "claude-code");
+    let taken = reviews::claim(&resident, &codex, &id).await.unwrap();
+    assert_eq!(taken["claimed"], true);
+    assert!(taken.get("selfReview").is_none());
+
+    // One reviewer; only the holder gives the verdict, and only a known one.
+    assert!(reviews::complete(&resident, &claude2, &id, "approve", "ok", vec![]).await.is_err(), "not its review");
+    assert!(reviews::complete(&resident, &codex, &id, "lgtm", "ok", vec![]).await.is_err(), "verdicts are fixed");
+    let done = reviews::complete(&resident, &codex, &id, "changes", "Backoff does not double; see retry().", vec![])
+        .await.unwrap();
+    assert_eq!(done["verdict"], "changes");
+    let inbox = coord::inbox(&resident, &claude, None, false).await.unwrap();
+    let verdict = &inbox["reviews"][0];
+    assert_eq!(verdict["task"], id.as_str());
+    assert_eq!(verdict["review"], "changes");
+    assert_eq!(verdict["new"], true);
+    assert!(context::prompt_nudge(&resident, &claude, None).await.contains("1 new review verdict(s)"));
+    // Reading the inbox marks the verdict seen, on disk too: it stays in the space, and prompts stop mentioning it.
+    let read = coord::inbox(&resident, &claude, None, true).await.unwrap();
+    assert_eq!(read["reviews"][0]["new"], true, "the read that shows it still calls it new");
+    let again = coord::inbox(&resident, &claude, None, false).await.unwrap();
+    assert_eq!(again["reviews"][0]["new"], false);
+    assert!(!context::prompt_nudge(&resident, &claude, None).await.contains("review verdict"));
+    let seen = std::fs::read_to_string(base.dir.join("h/seen.json")).unwrap();
+    assert!(seen.contains(verdict["id"].as_str().unwrap()), "{seen}");
+    // A changes verdict stays open on every prompt, seen or not, until the requester asks for a review again.
+    let open = context::prompt_nudge(&resident, &claude, None).await;
+    assert!(open.contains("asked for changes") && open.contains(&id), "{open}");
+    // The Stop gate holds the requester back once for that verdict.
+    let held = reviews::stop_reason(&resident, &claude).await.expect("held back for the changes");
+    assert!(held.contains("review_request the fix") && held.contains(&id), "{held}");
+    assert!(reviews::stop_reason(&resident, &claude).await.is_none(), "once per verdict");
+    assert!(reviews::stop_reason(&resident, &codex).await.is_none(), "only the requester");
+    assert!(reviews::list(&resident, &codex, None).await.unwrap()["requests"].as_array().unwrap().is_empty(),
+            "a finished review leaves the list");
+
+    // A request no other harness takes: after the grace its requester reviews it, as a self-review.
+    let second = reviews::request(&resident, &claude, reviews::Request { title: "Rename the logger".into(),
+        brief: "Renamed Log to AuditLog.".into(), ..Default::default() }).await.unwrap();
+    let second = second["id"].as_str().unwrap().to_string();
+    assert!(!context::prompt_nudge(&resident, &claude, None).await.contains("asked for changes"), "asked again");
+    let started = Instant::now();
+    tokio::time::sleep(grace).await;
+    let own = context::prompt_nudge(&resident, &claude, None).await;
+    assert!(own.contains("review it yourself") && own.contains(&second), "{own}");
+    let mine = reviews::claim(&resident, &claude, &second).await.unwrap();
+    eprintln!("measured: a self-review was claimed {} ms after the request", started.elapsed().as_millis());
+    assert_eq!(mine["selfReview"], true);
+    reviews::complete(&resident, &claude, &second, "approve", "Renamed everywhere; tests pass.", vec![]).await.unwrap();
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
+/// The open data space: a session shares a note there, another client's record of its own type is read back
+/// as JSON with its writer, a tag narrows it, a large value comes back cut, and an unknown space is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_data_space_is_shared_with_every_client() {
+    use agentspaces::space::Lease;
+    use agentspaces::wire::cbor::{Map, Value as Cbor};
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{created, data, join, notes, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-data");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "data"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, Settings::new(base.dir.join("h"))).unwrap();
+    let (session, _) = resident.register(SessionRequest { harness: "codex".into(), session_id: "x1".into(),
+        cwd: Some(base.repo()), ..Default::default() }).await.unwrap();
+
+    // A session shares a note in the data space; the default notes space does not have it.
+    let space = created::resolve(&resident, Some("data"), "harness-notes").await.unwrap();
+    assert_eq!(space, "data");
+    assert!(created::resolve(&resident, Some("results"), "harness-notes").await.is_err(), "only data and team-* spaces");
+    notes::put(&resident, &session, notes::Put { title: Some("Q3 order counts".into()),
+        text: Some("{\"north\": 120, \"south\": 87}".into()), space: Some(space), ..Default::default() }).await.unwrap();
+    let shared = data::read(&resident, "aspace:harness/Note@1", &[], 10).await.unwrap();
+    assert_eq!(shared["entries"][0]["value"]["title"], "Q3 order counts", "{shared}");
+    assert_eq!(shared["entries"][0]["by"], "harness-codex-x1");
+    assert!(notes::search(&resident, None, &[], None, 10).await.iter().all(|n| n["title"] != "Q3 order counts"));
+    // A note shared in the data space is withdrawn as one in the notes space is.
+    let id = shared["entries"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(notes::withdraw(&resident, &id).await.unwrap()["withdrawn"], true);
+    assert!(data::read(&resident, "aspace:harness/Note@1", &[], 10).await.unwrap()["entries"].as_array().unwrap().is_empty());
+
+    // Another client writes a record of its own type, as the Groovy console's recipes do.
+    let console = resident.fleet().space("data");
+    let map = |pairs: Vec<(&str, Cbor)>| {
+        let mut m = Map::new();
+        for (k, v) in pairs {
+            m.insert(Cbor::Text(k.into()), v);
+        }
+        m
+    };
+    let row = |region: &str, n: i128| Cbor::Map(map(vec![("region", Cbor::Text(region.into())), ("orders", Cbor::Int(n))]));
+    let tagged = |run: &str| map(vec![("run", Cbor::Text(run.into()))]);
+    let schema = "com.acme.OrderCount#v1";
+    console.write_value(schema, row("north", 120), Lease::from_millis(600_000).unwrap(), tagged("r1")).await.unwrap();
+    console.write_value(schema, row("south", 87), Lease::from_millis(600_000).unwrap(), tagged("r2")).await.unwrap();
+    let rows = data::read(&resident, schema, &[], 10).await.unwrap();
+    assert_eq!(rows["entries"].as_array().unwrap().len(), 2, "{rows}");
+    assert_eq!(rows["entries"][0]["value"]["region"], "south", "newest first");
+    assert_eq!(rows["entries"][0]["tags"]["run"], "r2");
+    let one = data::read(&resident, schema, &[("run".into(), "r1".into())], 10).await.unwrap();
+    assert_eq!(one["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(one["entries"][0]["value"]["orders"], 120);
+
+    // A large value comes back cut; a missing schema is refused.
+    let big = Cbor::Map(map(vec![("blob", Cbor::Text("x".repeat(20_000)))]));
+    console.write_value("com.acme.Blob#v1", big, Lease::from_millis(600_000).unwrap(), Map::new()).await.unwrap();
+    let cut = data::read(&resident, "com.acme.Blob#v1", &[], 1).await.unwrap();
+    assert_eq!(cut["entries"][0]["truncated"], true);
+    assert_eq!(cut["entries"][0]["value"].as_str().unwrap().chars().count(), data::VALUE_MAX_CHARS);
+    assert!(data::read(&resident, " ", &[], 1).await.is_err());
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
+/// An MCP call speaks for the session whose harness launched its bridge, even beside a busier session in the
+/// same directory; else for the latest session in its project, through a link too; and never for another
+/// session when nothing tells them apart (a live run credited a busy session elsewhere on the machine).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_call_is_attributed_to_the_session_that_launched_it() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{join, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-attribute");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "attr"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, Settings::new(base.dir.join("h"))).unwrap();
+    let (a, b) = (base.dir.join("proj-a"), base.dir.join("proj-b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let link = base.dir.join("link-b");
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    let dir = |p: &std::path::Path| p.to_string_lossy().into_owned();
+    let session = |id: &str, cwd: &std::path::Path, pids: Vec<u32>| SessionRequest { harness: "claude-code".into(),
+        session_id: id.into(), cwd: Some(dir(cwd)), pids, ..Default::default() };
+    resident.register(session("quiet", &a, vec![4101, 4100])).await.unwrap();
+    resident.register(session("elsewhere", &b, vec![4200])).await.unwrap();
+    resident.register(session("busy", &a, vec![4300])).await.unwrap();
+    let who = |project: Option<String>, client: Option<&'static str>| {
+        let resident = &resident;
+        async move { resident.attribute(None, Some("claude-code"), project.as_deref(), client).await.unwrap().session_id }
+    };
+
+    // A call heartbeats the session it is attributed to, so the plain project match goes first.
+    assert_eq!(who(Some(dir(&a)), Some("9999")).await, "busy", "unknown process: the latest in the project");
+    assert_eq!(who(Some(dir(&a)), Some("4101")).await, "quiet", "the launching harness wins over the busier session");
+    assert_eq!(who(None, Some("4200")).await, "elsewhere", "no project needed");
+    assert_eq!(who(Some(dir(&link)), None).await, "elsewhere", "a project named through a link");
+    let unknown = who(None, None).await;
+    assert!(unknown.starts_with("implicit-claude-code"), "several sessions, nothing to tell them apart: {unknown}");
+    let codex = resident.attribute(None, Some("codex"), None, None).await.unwrap().session_id;
+    assert!(codex.starts_with("implicit-codex"), "{codex}");
+    resident.register(SessionRequest { harness: "codex".into(), session_id: "only".into(), cwd: Some(dir(&b)),
+        ..Default::default() }).await.unwrap();
+    // The implicit codex session counts as one too, so a lone real session is told apart only by its project.
+    assert_eq!(resident.attribute(None, Some("codex"), Some(&dir(&b)), None).await.unwrap().session_id, "only");
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
+/// The hooks' own writes (D7) and the file context: an edit reserves the file for its session and warns
+/// another; a note about the file is offered before the edit; each session keeps one checkpoint, which it gets
+/// back on resume and others in the repository see; a decision note lasts 180 days; and the usage report
+/// tells what the hooks wrote from what the model chose to.
+#[tokio::test(flavor = "multi_thread")]
+async fn hooks_reserve_edited_files_offer_their_notes_and_keep_one_checkpoint() {
+    use agentspaces::space::Template;
+    use agentspaces_harness::Env;
+    use agentspaces_harness::records::{Checkpoint, Reservation};
+    use agentspaces_harness::resident::{checkpoint, context, coord, join, notes, usage, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-hooks");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "hooks"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, Settings::new(base.dir.join("h"))).unwrap();
+    let work = base.dir.join("work");
+    std::fs::create_dir_all(work.join(".git")).unwrap();
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    let repo = work.to_string_lossy().into_owned(); // a repository with no origin is named by its path
+    let register = |id: &str| SessionRequest { harness: "claude-code".into(), session_id: id.into(),
+        cwd: Some(repo.clone()), repo: Some(repo.clone()), ..Default::default() };
+    let (a, _) = resident.register(register("sess-a")).await.unwrap();
+    let (b, _) = resident.register(register("sess-b")).await.unwrap();
+
+    // A note about the file, and a decision that lasts.
+    let (note, _) = notes::put(&resident, &a, notes::Put { title: Some("Upload retries are capped at 3".into()),
+        path: Some("src/upload.rs".into()), tags: vec!["decision".into()], ..Default::default() }).await.unwrap();
+    let id = note.note["id"].as_str().unwrap().to_string();
+    let lasting = resident.fleet().space("harness-notes").get(&agentspaces::space::EntryId::new(&id)).await.unwrap().unwrap();
+    let days = (lasting.expires_at_millis() - agentspaces_harness::resident::support::now_millis()) / 86_400_000;
+    assert!((178..=180).contains(&days), "a decision lasts about 180 days: {days}");
+
+    // A edits the file: it is reserved automatically, once; B editing it is warned; both see the note.
+    let path = format!("{repo}/src/upload.rs");
+    assert!(coord::auto_reserve(&resident, &a, &path).await.is_none());
+    assert!(coord::auto_reserve(&resident, &a, &path).await.is_none(), "already held: no second reservation");
+    let held = resident.fleet().space("harness-reservations")
+        .read_all_typed::<Reservation>(&Template::of::<Reservation>(), 50).await.unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].view().tag(coord::AUTO), Some("1"));
+    let warned = coord::auto_reserve(&resident, &b, &path).await.expect("B is warned");
+    assert!(warned.contains("sess-a"), "{warned}");
+    let offered = coord::file_notes(&resident, &b, &path, 3).await;
+    assert!(offered.iter().any(|n| n.contains("Upload retries are capped at 3")), "{offered:?}");
+
+    // Checkpoints: one per session, replaced; own on resume, others' for the repository.
+    let w = resident.note_work("sess-a", Some("Capped retries; tests pass.".into()), std::slice::from_ref(&path)).await;
+    checkpoint::write(&resident, &a, &w).await.unwrap().expect("written");
+    let w = resident.note_work("sess-a", Some("Also documented the cap.".into()), &[]).await;
+    checkpoint::write(&resident, &a, &w).await.unwrap().expect("written again");
+    let all = resident.fleet().space("harness-checkpoints")
+        .read_all_typed::<Checkpoint>(&Template::of::<Checkpoint>(), 50).await.unwrap();
+    assert_eq!(all.len(), 1, "the second replaced the first");
+    assert_eq!(all[0].value().summary.as_deref(), Some("Also documented the cap."));
+    assert_eq!(all[0].value().files, std::slice::from_ref(&path));
+    let (own, others) = checkpoint::context_lines(&resident, Some("sess-a"), Some(&repo), 3).await;
+    assert!(own.unwrap().contains("Also documented the cap."));
+    assert!(others.is_empty());
+    let (_, others) = checkpoint::context_lines(&resident, Some("sess-b"), Some(&repo), 3).await;
+    assert!(others[0].contains("Also documented the cap."), "{others:?}");
+    let opening = context::context_for(&resident, &context::Request { session_id: Some("sess-b".into()), agent: None,
+        cwd: Some(repo.clone()), repo: Some(repo.clone()) }).await;
+    assert!(opening.contains("Latest checkpoints of other sessions in this repository"), "{opening}");
+
+    // The Stop gate: A edited a file and left nothing since, so its stop is held back once; a second stop
+    // with no new edit passes; a note clears it; a new edit after the note holds the next stop again.
+    let reason = resident.stop_gate("sess-a").await.expect("held back once");
+    assert!(reason.contains("space_put") && reason.contains("upload.rs"), "{reason}");
+    assert!(reason.contains("agentspaces note put --session sess-a"), "a session without the tools can still comply: {reason}");
+    assert!(resident.stop_gate("sess-a").await.is_none(), "once per batch of edits");
+    notes::put(&resident, &a, notes::Put { title: Some("Retry cap documented".into()), ..Default::default() }).await.unwrap();
+    resident.note_work("sess-a", None, std::slice::from_ref(&path)).await;
+    assert!(resident.stop_gate("sess-a").await.is_some(), "a new edit after the note holds the next stop");
+    assert!(resident.stop_gate("sess-b").await.is_none(), "a session that edited nothing is never held");
+
+    // The first edit of a session holding no task is asked, once, to work through one; a held task is named
+    // at the stop, and a progress report clears the gate.
+    assert!(resident.task_nudge("sess-b").await, "asked once");
+    assert!(!resident.task_nudge("sess-b").await, "only once");
+    let t = coord::publish(&resident, &b, coord::Publish { title: "Cap the retries".into(), brief: Some("b".into()),
+        ..Default::default() }).await.unwrap();
+    let tid = t["id"].as_str().unwrap().to_string();
+    coord::claim(&resident, &b, None, &tid, None).await.unwrap();
+    resident.note_work("sess-b", None, std::slice::from_ref(&path)).await;
+    let held = resident.stop_gate("sess-b").await.expect("edited since its last report");
+    assert!(held.contains(&tid) && held.contains("task_update"), "{held}");
+    resident.note_work("sess-b", None, std::slice::from_ref(&path)).await;
+    coord::update(&resident, &b, None, &tid, coord::Update { status: "progress".into(), note: Some("half".into()),
+        ..Default::default() }).await.unwrap();
+    assert!(resident.stop_gate("sess-b").await.is_none(), "a progress report counts as sharing");
+
+    // Usage: the note is the model's; the reservation (auto), the checkpoint, and presence are the hooks'.
+    let report = usage::report(&resident, 1).await;
+    let a_row = report["agents"].as_array().unwrap().iter().find(|r| r["agent"] == a.agent.as_str())
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(a_row["records"]["Note"]["byModel"], 2, "{a_row}"); // the decision, and the note that cleared the gate
+    assert_eq!(a_row["records"]["Reservation"]["byHooks"], 1, "{a_row}");
+    assert_eq!(a_row["records"]["Checkpoint"]["byHooks"], 1, "{a_row}");
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
+/// `note withdraw`: a note written on this machine is withdrawn as the agent that wrote it, by its running
+/// session or, after the session ended, by an agent bound again under its name, and the other members drop
+/// it too; a note from another machine is refused. Also: a withdrawn note is no longer read by `get`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_written_here_is_withdrawn_everywhere_and_another_machines_is_refused() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{join, notes, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-withdraw");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let env_a = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "wa"), ("AGENTSPACES_PWS", "off"),
+                         ("AGENTSPACES_RESIDENT_LISTEN", &format!("tcp://127.0.0.1:{port}"))]);
+    let a = join::join(&base.dir.join("a"), &env_a, Duration::from_secs(30)).await.unwrap();
+    let env_b = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "wb"), ("AGENTSPACES_PWS", "off"),
+                         ("ASPACE_GROUP", "agentspaces-harness/wa"), ("ASPACE_SEEDS", &format!("tcp://127.0.0.1:{port}")),
+                         ("ASPACE_PROFILE", "dev-local")]);
+    let b = join::join(&base.dir.join("b"), &env_b, Duration::from_secs(30)).await.unwrap();
+    let ra = Resident::new(a.fleet.clone(), a.group_name.clone(), a.source.clone(), Settings::new(base.dir.join("a"))).unwrap();
+    let rb = Resident::new(b.fleet.clone(), b.group_name.clone(), b.source.clone(), Settings::new(base.dir.join("b"))).unwrap();
+    let request = |id: &str| SessionRequest { harness: "claude-code".into(), session_id: id.into(), ..Default::default() };
+    let (sa, _) = ra.register(request("gone-soon")).await.unwrap();
+    let (sb, _) = rb.register(request("on-b")).await.unwrap();
+    let (n, _) = notes::put(&ra, &sa, notes::Put { title: Some("test note to withdraw".into()), ..Default::default() }).await.unwrap();
+    let id = n.note["id"].as_str().unwrap().to_string();
+    let (other, _) = notes::put(&rb, &sb, notes::Put { title: Some("B's note".into()), ..Default::default() }).await.unwrap();
+    let other_id = other.note["id"].as_str().unwrap().to_string();
+    wait_note(&rb, &id, true).await;
+    wait_note(&ra, &other_id, true).await;
+
+    // While its session runs, its agent withdraws the note, and the other members drop it too.
+    let out = notes::withdraw(&ra, &id).await.unwrap();
+    assert_eq!(out["withdrawn"], true);
+    wait_note(&ra, &id, false).await;
+    let started = Instant::now();
+    wait_note(&rb, &id, false).await;
+    eprintln!("measured: a withdrawn note left the other resident {} ms after", started.elapsed().as_millis());
+
+    // Once its session has ended, an agent bound again under the same name withdraws it, everywhere.
+    let (late, _) = notes::put(&ra, &sa, notes::Put { title: Some("outlives its session".into()), ..Default::default() }).await.unwrap();
+    let late_id = late.note["id"].as_str().unwrap().to_string();
+    wait_note(&rb, &late_id, true).await;
+    ra.end("gone-soon").await;
+    assert_eq!(notes::withdraw(&ra, &late_id).await.unwrap()["withdrawn"], true);
+    wait_note(&ra, &late_id, false).await;
+    wait_note(&rb, &late_id, false).await;
+
+    let refused = notes::withdraw(&ra, &other_id).await.unwrap_err();
+    assert!(refused.message.contains("another machine"), "{}", refused.message);
+    assert!(notes::get(&ra, &other_id).await.is_some(), "B's note stays");
+    for r in [&ra, &rb] {
+        r.close().await;
+        let _ = r.fleet().close().await;
+    }
+}
+
+/// Waits until `note` is (or is no longer) readable on `r`, within 20 s.
+async fn wait_note(r: &agentspaces_harness::resident::Resident, note: &str, present: bool) {
+    let started = Instant::now();
+    while agentspaces_harness::resident::notes::get(r, note).await.is_some() != present {
+        assert!(started.elapsed() < Duration::from_secs(20), "note {note} present={present} in time");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Ambiguous GUI/shared-process attribution is explicit, not a mutation credited to the last heartbeat.
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_attribution_is_unique_or_bridge_scoped_and_context_is_deduplicated() {
+    use agentspaces_harness::{Env,resident::{join,Resident,SessionRequest,Settings}};
+    let base=Scratch::new("antigravity-attribution");
+    let env=Env::of([("HOME",base.dir.to_str().unwrap()),("USER","ag"),("AGENTSPACES_PWS","off"),("AGENTSPACES_RESIDENT_LISTEN","tcp://127.0.0.1:0")]);
+    let joined=join::join(&base.dir.join("h"),&env,Duration::from_secs(30)).await.unwrap();
+    let resident=Resident::new(joined.fleet.clone(),joined.group_name,joined.source,Settings::new(base.dir.join("h"))).unwrap();
+    let repo=base.repo();
+    for (id,pids) in [("antigravity-one",vec![101,100]),("antigravity-two",vec![102,100])] {
+        resident.register(SessionRequest {harness:"antigravity".into(),session_id:id.into(),cwd:Some(repo.clone()),pids,..Default::default()}).await.unwrap();
+    }
+    assert_eq!(resident.attribute(None,Some("antigravity"),Some(&repo),Some("101")).await.unwrap().session_id,"antigravity-one");
+    let shared=resident.attribute(None,Some("antigravity"),Some(&repo),Some("100")).await.unwrap();
+    assert!(shared.session_id.starts_with("implicit-antigravity-100-"));
+    let unknown=resident.attribute(None,Some("antigravity"),Some(&repo),None).await.unwrap();
+    assert!(unknown.session_id.starts_with("implicit-antigravity-"));
+    assert_eq!(resident.attribute(None,Some("antigravity"),Some(&repo),Some("100")).await.unwrap().session_id,shared.session_id);
+    assert!(resident.context_changed("antigravity-one","same fleet context",false).await);
+    assert!(!resident.context_changed("antigravity-one","same fleet context",false).await);
+    assert!(resident.context_changed("antigravity-one","new note",false).await);
+    assert!(resident.context_changed("antigravity-one","new note",true).await);
+    assert!(resident.context_changed("antigravity-two","new note",false).await);
+    resident.close().await;let _=resident.fleet().close().await;
+}
+
+#[test]
+fn antigravity_hooks_use_the_real_resident_without_fabricating_turns() {
+    let s=Scratch::new("antigravity-real-hooks");
+    let resident=s.command(&["resident"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    s.wait_for_socket(Duration::from_secs(30));
+    let repo=s.repo();
+    s.hook("claude-code","SessionStart",json!({"session_id":"claude-neighbor","cwd":repo}));
+    let p=json!({"conversationId":"real-conversation","cwd":repo});
+    let output=s.hook("antigravity","SessionStart",p.clone());
+    let context:Value=serde_json::from_str(&output).unwrap();
+    let text=context["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().unwrap();
+    assert!(text.contains("claude-code session claude-neighbor"),"{text}");
+    assert!(text.contains("antigravity"));
+    assert_eq!(s.hook("antigravity","PreInvocation",p.clone()),"{}");
+    // A turn's first model call carries the prompt (observed agy 1.5.30): the group's digest for it comes back.
+    let mut turn=p.clone();turn["invocationNum"]=json!(0);turn["lastUserInput"]=json!("refactor the parser");
+    let digest:Value=serde_json::from_str(&s.hook("antigravity","PreInvocation",turn.clone())).unwrap();
+    assert!(digest["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().unwrap().contains("your group's shared spaces"),"{digest}");
+    turn["invocationNum"]=json!(1);assert_eq!(s.hook("antigravity","PreInvocation",turn),"{}");
+    let mut edit=p.clone();edit["toolCall"]=json!({"id":"e1","name":"edit_file","args":{"Path":format!("{repo}/src/file.rs"),"Target":"old","Replacement":"private new"}});
+    let result:Value=serde_json::from_str(&s.hook("antigravity","PreToolUse",edit)).unwrap();assert_eq!(result["decision"],"allow");
+    let mut cancelled=p.clone();cancelled["fullyIdle"]=json!(true);cancelled["continuationActive"]=json!(false);cancelled["terminationReason"]=json!("USER_CANCELED");
+    assert_eq!(s.hook("antigravity","Stop",cancelled),r#"{"decision":"stop"}"#);
+    let mut end=p.clone();end["fullyIdle"]=json!(true);end["continuationActive"]=json!(false);end["terminationReason"]=json!("NO_TOOL_CALL");
+    let held:Value=serde_json::from_str(&s.hook("antigravity","Stop",end.clone())).unwrap();assert_eq!(held["decision"],"continue");
+    end["continuationActive"]=json!(true);assert_eq!(s.hook("antigravity","Stop",end),r#"{"decision":"stop"}"#);
+    let after:Value=serde_json::from_str(&s.hook("antigravity","SessionStart",p)).unwrap();
+    assert!(after["injectSteps"][0]["systemMessage"]["systemMessage"].as_str().unwrap().contains("checkpoint"));
+    let (_,work)=s.run(&["live","activity","--kind","turn"],"");assert!(!work.contains("private new"));
+    stop(resident);
+}
+
+/// Grok's model reads context through MCP; reading it never acknowledges someone else's result.
+#[tokio::test(flavor="multi_thread")]
+async fn grok_context_tasks_artifacts_reviews_and_attribution_share_the_resident() {
+    use agentspaces_harness::{Env,resident::{join,mcp,coord,Resident,SessionRequest,Settings}};
+    async fn call(r:&Resident,c:&mcp::Caller,name:&str,args:Value)->Value {
+        let answer=mcp::handle(r,c,&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await.unwrap();
+        assert_ne!(answer["result"]["isError"],true,"{answer}");assert!(answer.get("error").is_none(),"{answer}");
+        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    let base=Scratch::new("grok-context");let repo=base.repo();
+    let env=Env::of([("HOME",base.dir.to_str().unwrap()),("USER","grok"),("AGENTSPACES_PWS","off"),("AGENTSPACES_RESIDENT_LISTEN","tcp://127.0.0.1:0")]);
+    let joined=join::join(&base.dir.join("h"),&env,Duration::from_secs(30)).await.unwrap();
+    let r=Resident::new(joined.fleet.clone(),joined.group_name,joined.source,Settings::new(base.dir.join("h"))).unwrap();
+    let mut grok=None;
+    for (h,id,pids) in [("grok","grok-one",vec![101,100]),("codex","codex-one",vec![201]),("claude-code","claude-one",vec![301])] {
+        let (s,_)=r.register(SessionRequest{harness:h.into(),session_id:id.into(),cwd:Some(repo.clone()),pids,..Default::default()}).await.unwrap();if h=="grok"{grok=Some(s);}
+    }
+    let caller=|h:&str,pid:&str|mcp::Caller{harness:Some(h.into()),project:Some(repo.clone()),client:Some(pid.into())};
+    let g=caller("grok","101");let c=caller("codex","201");let claude=caller("claude-code","301");let grok=grok.unwrap();
+    let context=call(&r,&g,"session_context",json!({})).await;
+    assert_eq!(context["session"],"grok-one");assert_eq!(context["capabilities"]["completionReminder"],"native-hook-dependent");assert!(context["context"].as_str().unwrap().contains("codex-one"));
+    let task=call(&r,&g,"task_publish",json!({"title":"Grok native integration","brief":"Verify shared tasks"})).await;let id=task["id"].as_str().unwrap();
+    call(&r,&c,"task_claim",json!({"id":id})).await;
+    call(&r,&c,"task_update",json!({"id":id,"status":"completed","note":"Verified"})).await;
+    let asked=call(&r,&g,"review_request",json!({"title":"Grok native work","brief":"Review shared behavior","task":id})).await;let review=asked["id"].as_str().unwrap();
+    call(&r,&claude,"review_claim",json!({"id":review})).await;
+    call(&r,&claude,"review_complete",json!({"id":review,"verdict":"approve","summary":"Behavior checked"})).await;
+    let before=coord::inbox(&r,&grok,None,false).await.unwrap();
+    for _ in 0..2 {let context=call(&r,&g,"session_context",json!({})).await;assert!(context["coordination"].as_str().unwrap().contains("new"));assert!(context["context"].as_str().unwrap().chars().count()<=12_000);}
+    let after=coord::inbox(&r,&grok,None,false).await.unwrap();assert_eq!(before,after,"context must not acknowledge results/verdicts");
+    assert!(after["results"].as_array().unwrap().iter().any(|r|r["new"]==true));assert!(after["reviews"].as_array().unwrap().iter().any(|r|r["new"]==true));
+    std::fs::write(base.dir.join("repo/evidence.txt"),"native-grok-artifact").unwrap();
+    let artifact=call(&r,&g,"publish_content",json!({"path":"evidence.txt","kind":"data","task":id})).await;
+    let root=artifact["root"].as_str().unwrap();let read=call(&r,&claude,"read_content",json!({"root":root})).await;assert!(read.to_string().contains("native-grok-artifact"));
+    r.register(SessionRequest{harness:"grok".into(),session_id:"grok-two".into(),cwd:Some(repo.clone()),pids:vec![102,100],..Default::default()}).await.unwrap();
+    let ambiguous=call(&r,&caller("grok","100"),"session_context",json!({})).await;assert_eq!(ambiguous["attribution"],"bridge-scoped");assert!(ambiguous["session"].as_str().unwrap().starts_with("implicit-grok-100-"));
+    assert_eq!(call(&r,&g,"session_context",json!({})).await["session"],"grok-one");
+    assert_eq!(call(&r,&caller("grok","9999"),"session_context",json!({})).await["attribution"],"bridge-scoped");
+    let reverse=call(&r,&c,"publish_content",json!({"path":"evidence.txt","kind":"data"})).await;
+    assert!(call(&r,&g,"read_content",json!({"root":reverse["root"]})).await.to_string().contains("native-grok-artifact"));
+    r.close().await;let _=r.fleet().close().await;
+}
+
+#[test]
+fn grok_native_hooks_snapshot_edit_outcomes_gate_the_stop_and_retire() {
+    let s=Scratch::new("grok-real-hooks");let resident=s.command(&["resident"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();s.wait_for_socket(Duration::from_secs(30));
+    let repo=s.repo();let p=json!({"sessionId":"native-one","cwd":repo,"workspaceRoot":repo});
+    assert_eq!(s.hook("grok","SessionStart",p.clone()),"");
+    // search_replace is Grok's edit tool (observed, grok 2.0.15). The model reads the PreToolUse context.
+    let mut edit=p.clone();edit["toolName"]=json!("search_replace");edit["toolInput"]=json!({"file_path":"src/native.rs","old_string":"old","new_string":"private replacement"});
+    let before:Value=serde_json::from_str(&s.hook("grok","PreToolUse",edit.clone())).unwrap();
+    assert_eq!(before["decision"],"allow");
+    assert!(before["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("task_list"),"{before}");
+    assert_eq!(s.hook("grok","PostToolUseFailure",edit.clone()),"");
+    let (_,activity)=s.run(&["live","activity"],"");assert!(activity.contains("failed (Grok)"),"{activity}");assert!(!activity.contains("private replacement"));
+    // A denied edit reserves nothing: another session can still reserve that file.
+    let mut denied=p.clone();denied["toolName"]=json!("write");denied["toolInput"]=json!({"file_path":"src/denied.rs","content":"x"});
+    assert_eq!(s.hook("grok","PermissionDenied",denied),"");
+    s.hook("claude-code","SessionStart",json!({"session_id":"claude-peer","cwd":repo}));
+    let reserve=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reserve","arguments":{"path":"src/denied.rs"}}});
+    let (_,held)=s.run(&["mcp","--harness","claude-code","--project",&repo],&format!("{reserve}\n"));assert!(!held.contains("reserved by"),"{held}");
+    assert_eq!(s.hook("grok","PreCompact",p.clone()),"");
+    let request=json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session_context","arguments":{}}});
+    let (_,output)=s.run(&["mcp","--harness","grok","--project",&repo],&format!("{request}\n"));assert!(output.contains("checkpoint"),"{output}");
+    // The first Stop after edits with nothing left for the group is held once, as Claude Code's is.
+    let mut turn=p.clone();turn["reason"]=json!("end_turn");turn["stopHookActive"]=json!(false);
+    let held:Value=serde_json::from_str(&s.hook("grok","Stop",turn.clone())).unwrap();assert_eq!(held["decision"],"block","{held}");
+    turn["stopHookActive"]=json!(true);assert_eq!(s.hook("grok","Stop",turn),"");
+    let mut ended=p.clone();ended["reason"]=json!("end_turn");ended["lastAssistantMessage"]=json!("A genuine final message");assert_eq!(s.hook("grok","Stop",ended),"");
+    let (_,turns)=s.run(&["live","activity","--kind","turn"],"");assert!(turns.contains("A genuine final message"));
+    let mut cmd=s.command(&["hook","grok","PostToolUse"]);cmd.env("AGENTSPACES_LIVE","0").stdin(Stdio::piped()).stdout(Stdio::piped());let mut child=cmd.spawn().unwrap();child.stdin.take().unwrap().write_all(edit.to_string().as_bytes()).unwrap();assert!(child.wait_with_output().unwrap().status.success());
+    let (_,activity)=s.run(&["live","activity"],"");assert!(!activity.contains("completed (Grok)"));
+    assert_eq!(s.hook("grok","SessionEnd",p.clone()),"");
+    // Grok's session-end Stop arrives beside SessionEnd; it must not register the ended session again.
+    let mut closing=p.clone();closing["reason"]=json!("shutdown");assert_eq!(s.hook("grok","Stop",closing),"");
+    let (_,status)=s.run(&["status","--json"],"");assert!(!status.contains("grok-native-one"),"{status}");
+    stop(resident);
+}

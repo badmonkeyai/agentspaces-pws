@@ -325,6 +325,10 @@ final class PwsHttp implements SmartLifecycle {
                     send(exchange, 200, list);
                     return;
                 }
+                case "activity" -> {
+                    send(exchange, 200, ActivityView.of(context));
+                    return;
+                }
                 case "sessions" -> {
                     send(exchange, 200, SessionsView.of(context,
                             properties.getAddressFile().resolveSibling("resident.json")));

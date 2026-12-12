@@ -1,0 +1,8 @@
+{
+  "session_id": "6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d",
+  "transcript_path": "/t.jsonl",
+  "cwd": "/Users/dev/app",
+  "permission_mode": "default",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Add retry with backoff to the uploader"
+}
