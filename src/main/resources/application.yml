@@ -1,0 +1,13 @@
+# Copyright 2026 Bad Monkey, Inc. Licensed under the Apache License, Version 2.0.
+#
+# Defaults inside the jar. The developer's settings live in $AGENTSPACES_PWS_HOME/pws.yml, written on first start.
+spring:
+  application:
+    name: agentspaces-pws
+  main:
+    web-application-type: none
+    banner-mode: "off"
+logging:
+  level:
+    root: warn
+    ai.badmonkey.agentspaces.pws: info

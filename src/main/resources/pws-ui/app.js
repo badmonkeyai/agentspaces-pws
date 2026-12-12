@@ -1,0 +1,591 @@
+// Copyright 2026 Bad Monkey, Inc. Licensed under the Apache License, Version 2.0.
+//
+// The PWS web UI (agentspaces-pws.md section 4.4, PWS-Q-UX-01/02): hash routes over the read-only API.
+// Everything a peer wrote reaches the page as text nodes, never as HTML.
+
+const API = "/pws/api/v1/";
+const main = document.getElementById("main");
+const status = document.getElementById("status");
+let timer = null;
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === false || v == null) continue;
+    if (k === "on") for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+
+function say(text) {
+  status.textContent = text;
+  if (text) setTimeout(() => { if (status.textContent === text) status.textContent = ""; }, 4000);
+}
+
+async function api(path) {
+  const res = await fetch(API + path, { credentials: "same-origin", headers: { Accept: "application/json" } });
+  if (res.status === 401) { location.hash = "#/signin"; throw new Error("signed out"); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  return res.json();
+}
+
+async function change(method, path, body) {
+  const res = await fetch(API + path, { method, credentials: "same-origin",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || res.statusText);
+  return json;
+}
+
+// A change to the groups restarts the PWS in place; wait for it, then say how it went.
+async function afterRestart(what) {
+  say(what + ": the PWS is restarting.");
+  const started = Date.now();
+  await new Promise((r) => setTimeout(r, 400));
+  while (Date.now() - started < 60000) {
+    try {
+      const s = await api("status");
+      if (!s.restarting && s.lastRestart) {
+        if (s.lastRestart.ok) say(what + ": done.");
+        else say(what + " failed and was undone: " + s.lastRestart.error);
+        return render();
+      }
+    } catch { /* restarting */ }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  say(what + ": the PWS did not come back within a minute; check its log.");
+}
+
+function connectCard(g, s) {
+  const seed = s.peerEndpoint.replace("tcp://", "");
+  const starter = `agentspaces:
+  groups:
+    - name: ${g.name}
+      join: ${g.id}
+      bootstrap:
+        order: [ url ]
+        url: ${s.url}/.well-known/agentspaces/beacon.json
+        url-allow-plain: true
+        url-allow-private: true
+`;
+  const groovy = `agentspaces:
+  bind: 127.0.0.1:0
+  security: { profile: dev-local }
+  groups:
+    - name: ${g.name}
+      join: ${g.id}
+      seeds: [ "${seed}" ]
+`;
+  const aspace = `ASPACE_SEEDS=${s.peerEndpoint} ASPACE_JOIN=${g.id} ASPACE_PROFILE=dev-local aspace status`;
+  const desktop = `AGENTSPACES_DEV_SEED=${seed} AGENTSPACES_DEV_GROUP=${g.key} npm start`;
+  const block = (title, text, note) => h("div", {}, h("h3", {}, title), note ? h("p", { class: "muted" }, note) : null,
+    h("pre", {}, text), copyButton(text));
+  const invite = g.admission === "invite";
+  return h("details", { class: "connect" }, h("summary", {}, "Connect a client"),
+    invite ? h("p", { class: "lede" }, "This group admits by invite. Your own Rust harness, Groovy console (Configure peer…), "
+      + "and Desktop join with this PWS's local invite on their own. Any other client needs an invite key (Access page) "
+      + "or an approved join request; with the settings below alone it connects but is never admitted.") : null,
+    block("A Spring Boot starter peer", starter),
+    block("The Groovy console", groovy, "The peer YAML of a notebook."),
+    block("aspace (Rust)", aspace),
+    block("AgentSpaces Desktop", desktop, "Run in the Desktop checkout."),
+    h("p", { class: "muted" }, "The Rust harness, the Groovy console, and Desktop find this PWS through ~/.agentspaces/pws.json on their own."));
+}
+
+function params() {
+  const [path, query] = location.hash.slice(1).split("?");
+  return { path: path || "/", q: new URLSearchParams(query || "") };
+}
+
+function link(path, q) {
+  const s = new URLSearchParams(q).toString();
+  return "#" + path + (s ? "?" + s : "");
+}
+
+function short(id) {
+  if (!id) return "";
+  const s = String(id).replace("aspace://", "");
+  return s.length > 14 ? s.slice(0, 6) + "…" + s.slice(-6) : s;
+}
+
+function when(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return isNaN(d) ? String(iso) : d.toLocaleString();
+}
+
+function bytes(n) {
+  if (n == null) return "";
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KiB";
+  return (n / 1024 / 1024).toFixed(1) + " MiB";
+}
+
+function typeName(t) {
+  const s = String(t || "").split("#")[0];
+  return s.slice(Math.max(s.lastIndexOf("."), s.lastIndexOf("$")) + 1) || s;
+}
+
+function copyButton(text, label = "Copy") {
+  return h("button", { type: "button", class: "quiet", on: { click: async () => {
+    try { await navigator.clipboard.writeText(text); say("Copied."); } catch { say("Copy failed; select the text instead."); }
+  } } }, label);
+}
+
+function table(headers, rows, caption) {
+  return h("table", {}, caption ? h("caption", { class: "muted" }, caption) : null,
+    h("thead", {}, h("tr", {}, headers.map(([label, cls]) => h("th", { scope: "col", class: cls }, label)))),
+    h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: headers.length, class: "muted" }, "Nothing yet."))));
+}
+
+function admissionPill(a) {
+  return a ? h("span", { class: "pill " + a }, a) : h("span", { class: "muted" }, "unknown");
+}
+
+async function groupPicker(q, path) {
+  const groups = await api("groups");
+  const key = q.get("group") || (groups[0] && groups[0].key) || "";
+  const select = h("select", { id: "group", on: { change: (e) => { location.hash = link(path, { group: e.target.value }); } } },
+    groups.map((g) => h("option", { value: g.key, selected: g.key === key }, g.name + " (" + short(g.id) + ")")));
+  return { groups, key, picker: h("label", {}, "Group", select) };
+}
+
+const pages = {
+  async "/"() {
+    const [s, groups] = await Promise.all([api("status"), api("groups")]);
+    const home = groups.find((g) => g.name === "home") || groups[0];
+    const snippet = home ? `agentspaces:
+  groups:
+    - name: ${home.name}
+      join: ${home.id}
+      bootstrap:
+        order: [ url ]
+        url: ${s.url}/.well-known/agentspaces/beacon.json
+        url-allow-plain: true
+        url-allow-private: true
+` : "";
+    return [
+      h("h1", {}, "Your personal workspace"),
+      h("p", { class: "lede" }, "This PWS holds your groups and serves the beacon document your harness sessions, notebooks, and Desktop join through."),
+      h("div", { class: "cards" },
+        h("div", { class: "card" }, h("div", { class: "k" }, "Groups"), h("div", { class: "v" }, String(groups.length))),
+        h("div", { class: "card" }, h("div", { class: "k" }, "Members in home"), h("div", { class: "v" }, String(home ? home.members : 0))),
+        h("div", { class: "card" }, h("div", { class: "k" }, "Up for"), h("div", { class: "v" }, Math.round(s.uptime / 60) + " min")),
+        h("div", { class: "card" }, h("div", { class: "k" }, "Version"), h("div", { class: "v mono" }, s.pws))),
+      s.console ? h("p", { class: "row" }, h("a", { class: "button", href: s.console, rel: "noopener" }, "Open the console"),
+        h("span", { class: "muted" }, "Your beacon, every member of your groups, and the traffic between them.")) : null,
+      h("h2", {}, "This PWS"),
+      table([["What"], ["Value"]], [
+        h("tr", {}, h("td", {}, "Web UI and beacon"), h("td", { class: "id" }, s.url)),
+        h("tr", {}, h("td", {}, "Peer"), h("td", { class: "id" }, s.peer)),
+        h("tr", {}, h("td", {}, "Peer endpoint"), h("td", { class: "id" }, s.peerEndpoint)),
+        h("tr", {}, h("td", {}, "Started"), h("td", {}, when(s.started))),
+        s.console ? h("tr", {}, h("td", {}, "Console"), h("td", {}, h("a", { href: s.console, rel: "noopener" }, s.console))) : null,
+      ].filter(Boolean)),
+      home ? [
+        h("h2", {}, "Connect a client to " + home.name),
+        h("p", { class: "muted" }, "The harness and Desktop find this PWS on their own through ~/.agentspaces/pws.json. A Spring Boot starter peer joins with this configuration:"),
+        h("pre", {}, snippet), copyButton(snippet, "Copy the configuration"),
+      ] : null,
+    ];
+  },
+
+  async "/groups"() {
+    const [groups, s] = await Promise.all([api("groups"), api("status")]);
+    const rows = groups.map((g) => {
+      const detail = h("div", {});
+      const open = h("details", { on: { toggle: async (e) => {
+        if (!e.target.open || detail.childElementCount) return;
+        try {
+          const f = await api("groups/" + g.key + "/founding");
+          const blob = URL.createObjectURL(new Blob([f.base64 + "\n"], { type: "text/plain" }));
+          detail.append(
+            h("p", { class: "muted" }, "The signed founding, as the starter's founding-document property:"),
+            h("pre", {}, f.yaml), h("div", { class: "row" }, copyButton(f.yaml, "Copy YAML"), copyButton(f.base64, "Copy base64"),
+              h("a", { href: blob, download: g.name + ".founding" }, "Download " + g.name + ".founding")));
+        } catch (err) { detail.append(h("p", { class: "muted" }, err.message)); }
+      } } }, h("summary", {}, "Founding document"), detail);
+      const leave = g.name === "home" ? null : h("button", { type: "button", class: "quiet", on: { click: async () => {
+        if (!confirm("Leave " + g.name + "? This PWS stops holding it; you can join it again later.")) return;
+        try { await change("DELETE", "groups/" + g.key); await afterRestart("Leaving " + g.name); } catch (err) { say(err.message); }
+      } } }, "Leave");
+      return h("tr", {},
+        h("td", {}, h("strong", {}, g.name)),
+        h("td", { class: "id" }, g.id),
+        h("td", {}, admissionPill(g.admission)),
+        h("td", { class: "num" }, String(g.members)),
+        h("td", {}, g.founded ? "this PWS" : h("span", { class: "id" }, short(g.founder))),
+        h("td", {}, g.holdsFounding ? open : h("span", { class: "muted" }, "none held"), connectCard(g, s)),
+        h("td", {}, leave));
+    });
+
+    const foundName = h("input", { id: "found-name", required: true, pattern: "[a-z][a-z0-9-]{0,63}", autocomplete: "off" });
+    const foundAdmission = h("select", { id: "found-admission" },
+      h("option", { value: "open" }, "open: anyone who reaches this PWS"),
+      h("option", { value: "invite" }, "invite: invited and approved peers only"));
+    const found = h("form", { class: "filters", on: { submit: async (e) => {
+      e.preventDefault();
+      try { await change("POST", "groups", { name: foundName.value, admission: foundAdmission.value }); await afterRestart("Founding " + foundName.value); }
+      catch (err) { say(err.message); }
+    } } }, h("label", { for: "found-name" }, "Name", foundName), h("label", { for: "found-admission" }, "Admission", foundAdmission),
+      h("button", { type: "submit" }, "Found the group"));
+
+    const beacon = h("input", { id: "join-beacon", type: "url", placeholder: "http://host:7670", autocomplete: "off" });
+    const joinGroup = h("input", { id: "join-group", placeholder: "name or aspace:// id, when it lists several", autocomplete: "off" });
+    const joinName = h("input", { id: "join-name", placeholder: "optional", autocomplete: "off" });
+    const byBeacon = h("form", { class: "filters", on: { submit: async (e) => {
+      e.preventDefault();
+      try { const r = await change("POST", "groups/join", { beacon: beacon.value, group: joinGroup.value, name: joinName.value }); await afterRestart("Joining " + r.name); }
+      catch (err) { say(err.message); }
+    } } }, h("label", { for: "join-beacon" }, "Beacon URL", beacon), h("label", { for: "join-group" }, "Group", joinGroup),
+      h("label", { for: "join-name" }, "Name here", joinName), h("button", { type: "submit" }, "Join"));
+
+    const inviteKey = h("input", { id: "join-invite", placeholder: "aspace-inv1-… or http://host:7670/j/…", autocomplete: "off", spellcheck: "false" });
+    const inviteName = h("input", { id: "join-invite-name", placeholder: "optional", autocomplete: "off" });
+    const byInvite = h("form", { class: "filters", on: { submit: async (e) => {
+      e.preventDefault();
+      try { const r = await change("POST", "groups/join", { invite: inviteKey.value, name: inviteName.value }); inviteKey.value = ""; await afterRestart("Joining " + r.name); }
+      catch (err) { say(err.message); }
+    } } }, h("label", { for: "join-invite" }, "Invite key", inviteKey), h("label", { for: "join-invite-name" }, "Name here", inviteName),
+      h("button", { type: "submit" }, "Join with the key"));
+
+    const founding = h("textarea", { id: "join-founding", rows: 3, cols: 60, spellcheck: "false" });
+    const seeds = h("input", { id: "join-seeds", placeholder: "host:port, host:port", autocomplete: "off" });
+    const byHandName = h("input", { id: "join-hand-name", placeholder: "optional", autocomplete: "off" });
+    const byHand = h("form", { class: "filters", on: { submit: async (e) => {
+      e.preventDefault();
+      const list = seeds.value.split(",").map((x) => x.trim()).filter(Boolean);
+      try { const r = await change("POST", "groups/join", { founding: founding.value.trim(), seeds: list, name: byHandName.value }); await afterRestart("Joining " + r.name); }
+      catch (err) { say(err.message); }
+    } } }, h("label", { for: "join-founding" }, "Founding document (base64)", founding), h("label", { for: "join-seeds" }, "Seeds", seeds),
+      h("label", { for: "join-hand-name" }, "Name here", byHandName), h("button", { type: "submit" }, "Join"));
+
+    return [h("h1", {}, "Groups"),
+      h("p", { class: "lede" }, "The groups this PWS is in. Admission is fixed in each group's signed founding."),
+      table([["Name"], ["Id"], ["Admission"], ["Members", "num"], ["Founded by"], ["Founding and clients"], [h("span", { class: "visually-hidden" }, "Actions")]], rows),
+      h("h2", {}, "Found a group"),
+      h("p", { class: "muted" }, "This PWS signs its founding, serves it in the beacon document, and holds it."), found,
+      h("h2", {}, "Join a group"),
+      h("p", { class: "muted" }, "From another PWS or beacon: its address, and the group when it lists several. The PWS checks the signed founding against the group's id before it joins."), byBeacon,
+      h("p", { class: "muted" }, "An invite group: paste the invite key its owner gave you. The PWS signs its own join credential with it and keeps it, so it rejoins after a restart."), byInvite,
+      h("details", {}, h("summary", {}, "Join with a founding document and seeds instead"), byHand)];
+  },
+
+  async "/spaces"({ q }) {
+    const { key, picker, groups } = await groupPicker(q, "/spaces");
+    if (!key) return [h("h1", {}, "Spaces"), h("p", { class: "muted" }, "No group yet.")];
+    const spaces = await api("groups/" + key + "/spaces");
+    const name = q.get("space") || (spaces[0] && spaces[0].name);
+    const page = Number(q.get("page") || 0);
+    const out = [h("h1", {}, "Spaces"), h("form", { class: "filters" }, picker),
+      h("p", { class: "muted" }, "Written counts every entry this PWS holds, completed ones included; in progress is an entry a taker has claimed; queued waits for one. Present, claims, and tombstones are the replica's own counts."),
+      table([["Space"], ["Written", "num"], ["Completed", "num"], ["Queued", "num"], ["In progress", "num"], ["Present", "num"], ["Claims", "num"], ["Tombstones", "num"]],
+        spaces.map((s) => h("tr", {},
+          h("td", {}, h("a", { href: link("/spaces", { group: key, space: s.name }), "aria-current": s.name === name ? "true" : null }, s.name),
+            s.purpose ? h("div", { class: "muted" }, s.purpose + (s.createdBy ? " (created by " + short(s.createdBy) + ")" : "")) : null),
+          h("td", { class: "num" }, String(s.written ?? "")), h("td", { class: "num" }, String(s.completed ?? "")),
+          h("td", { class: "num" }, String(s.queued ?? "")), h("td", { class: "num" }, String(s.inProgress ?? "")),
+          h("td", { class: "num" }, String(s.present ?? "")), h("td", { class: "num" }, String(s.claims ?? "")),
+          h("td", { class: "num" }, String(s.tombstones ?? "")))))];
+    if (!name) return out;
+    const e = await api("groups/" + key + "/spaces/" + encodeURIComponent(name) + "/entries?page=" + page);
+    const rows = e.entries.map((x) => h("tr", {},
+      h("td", {}, h("details", {}, h("summary", {}, typeName(x.type)),
+        h("p", { class: "id muted" }, x.type), h("pre", {}, JSON.stringify(x.value, null, 2)),
+        Object.keys(x.tags || {}).length ? h("p", { class: "muted" }, "Tags: " + JSON.stringify(x.tags)) : null,
+        h("p", { class: "id muted" }, "Entry " + x.id))),
+      h("td", {}, x.state === "claimed" ? h("span", { class: "pill", title: "until " + x.claimExpires }, "claimed by " + short(x.claimedBy)) : "available"),
+      h("td", { class: "id" }, x.writer),
+      h("td", {}, x.attestation === "AGENT_ATTESTED" ? "agent-signed" : "peer-signed"),
+      h("td", { class: "num" }, bytes(x.bytes)),
+      h("td", {}, x.leaseExpires ? when(x.leaseExpires) : "")));
+    const pages = Math.max(1, Math.ceil(e.total / e.pageSize));
+    out.push(h("h2", {}, name + ": " + e.total + " available " + (e.total === 1 ? "entry" : "entries")),
+      h("p", { class: "muted" }, "Newest first. An entry another member holds a claim on appears again if the claim lapses."),
+      table([["Type"], ["State"], ["Writer"], ["Signed by"], ["Size", "num"], ["Lease ends"]], rows),
+      pages > 1 ? h("div", { class: "row" },
+        page > 0 ? h("a", { href: link("/spaces", { group: key, space: name, page: page - 1 }) }, "Newer") : null,
+        h("span", { class: "muted" }, "Page " + (page + 1) + " of " + pages),
+        page + 1 < pages ? h("a", { href: link("/spaces", { group: key, space: name, page: page + 1 }) }, "Older") : null) : null);
+    void groups;
+    return out;
+  },
+
+  async "/sessions"({ q }) {
+    const { key, picker } = await groupPicker(q, "/sessions");
+    if (!key) return [h("h1", {}, "Sessions"), h("p", { class: "muted" }, "No group yet.")];
+    const s = await api("groups/" + key + "/sessions");
+    const out = [h("h1", {}, "Sessions"),
+      h("p", { class: "lede" }, "Claude Code and Codex sessions in this group, what they are working on, and the notes they shared."),
+      h("form", { class: "filters" }, picker)];
+    const r = s.resident;
+    out.push(h("p", { class: r && r.inThisGroup ? "" : "muted" }, !r
+      ? "No harness resident runs on this machine. The first Claude Code or Codex hook starts one (agentspaces resident)."
+      : r.inThisGroup ? "This machine's harness resident (pid " + r.pid + ") is in this group, joined through " + r.through + ", since " + when(r.started) + "."
+      : "This machine's harness resident (pid " + r.pid + ") is in group " + r.group + ", not this one; it joined through " + r.through + "."));
+    if (!s.sessions.length) out.push(h("p", { class: "muted" }, "No coding session is here. Start one with the AgentSpaces plugin installed."));
+    for (const x of s.sessions) {
+      out.push(h("section", { class: "card session" },
+        h("h2", {}, x.harness + " · " + (x.repo || x.cwd || x.session)),
+        h("p", { class: "muted" }, "Session " + short(x.session) + " on " + (x.host || "this machine") + ", since " + when(x.since)
+          + (x.lastActivity ? ", last active " + when(x.lastActivity) : "")
+          + (x.attestation === "AGENT_ATTESTED" ? ", signed by its own agent" : "")),
+        x.activity.length ? table([["When"], ["Kind"], ["What"]], x.activity.map((a) => h("tr", {},
+          h("td", {}, when(a.at)), h("td", {}, h("span", { class: "pill" }, a.kind)),
+          h("td", {}, a.text ? h("div", { class: "clip" }, a.text) : null,
+            a.steps.length ? h("ul", {}, a.steps.map((st) => h("li", {}, st))) : null,
+            a.paths.length ? h("div", { class: "id" }, a.paths.join("  ")) : null))))
+          : h("p", { class: "muted" }, "No live activity: live sharing is off, or the session has not worked yet.")));
+    }
+    out.push(h("h2", {}, "Notes"),
+      table([["Title"], ["Repository"], ["From"], ["Tags"]], s.notes.map((n) => h("tr", {},
+        h("td", {}, h("details", {}, h("summary", {}, n.title), h("pre", {}, n.text))),
+        h("td", {}, n.repo), h("td", {}, n.harness), h("td", {}, (n.tags || []).join(", "))))));
+    return out;
+  },
+
+  async "/files"({ q }) {
+    const { key, picker } = await groupPicker(q, "/files");
+    if (!key) return [h("h1", {}, "Files"), h("p", { class: "muted" }, "No group yet.")];
+    const files = await api("groups/" + key + "/files");
+    const input = h("input", { id: "share-file", type: "file", required: true });
+    const share = h("form", { class: "filters", on: { submit: async (e) => {
+      e.preventDefault();
+      const file = input.files[0];
+      if (!file) return;
+      if (file.size > 64 * 1024 * 1024) { say("A shared file is at most 64 MiB."); return; }
+      const res = await fetch(API + "groups/" + key + "/files", { method: "POST", credentials: "same-origin",
+        headers: { "X-PWS-Upload": "1", "X-File-Name": encodeURIComponent(file.name), "Content-Type": file.type || "application/octet-stream" },
+        body: file });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) { say("Shared " + json.name + "."); render(); } else { say(json.error || res.statusText); }
+    } } }, h("label", { for: "share-file" }, "File, at most 64 MiB", input), h("button", { type: "submit" }, "Share with the group"));
+    return [h("h1", {}, "Files"),
+      h("p", { class: "lede" }, "Files members shared. Every member that fetches a file also serves it."),
+      h("form", { class: "filters" }, picker),
+      h("h2", {}, "Shared files"),
+      h("p", { class: "muted" }, "The group's file-share map, which Desktop, the Groovy console, and Rust peers share into. Files travel unsealed: every member can read them."),
+      share,
+      files.sharedError ? h("p", { class: "muted" }, files.sharedError) : null,
+      table([["File"], ["Space"], ["Size", "num"], ["Type"], ["Holders", "num"], ["Publisher"], ["Held by this PWS"], [h("span", { class: "visually-hidden" }, "Download")]],
+        files.shared.map((f) => h("tr", {},
+          h("td", {}, h("strong", {}, f.name), h("div", { class: "id muted" }, short(f.root))),
+          h("td", {}, f.space), h("td", { class: "num" }, bytes(f.bytes)), h("td", {}, f.mediaType),
+          h("td", { class: "num" }, f.completeHolders == null ? "" : String(f.completeHolders) + (f.partialHolders ? " + " + f.partialHolders + " partial" : "")),
+          h("td", { class: "id" }, f.publisher ? short(f.publisher) : h("span", { class: "muted" }, "not in the swarm")),
+          h("td", {}, f.heldHere ? "yes" : "no"),
+          h("td", {}, h("a", { href: API + "groups/" + key + "/files/content?key=" + encodeURIComponent(f.key) }, "Download"))))),
+      h("h2", {}, "Content swarm"),
+      table([["Name"], ["Size", "num"], ["Type"], ["Holders", "num"], ["Publisher"], ["Shared"]],
+        files.swarm.map((f) => h("tr", {},
+          h("td", {}, f.name || h("span", { class: "id" }, short(f.root))),
+          h("td", { class: "num" }, bytes(f.bytes)), h("td", {}, f.mediaType),
+          h("td", { class: "num" }, String(f.completeHolders ?? "")),
+          h("td", { class: "id" }, short(f.publisher)), h("td", {}, when(f.created)))))];
+  },
+
+  async "/peers"({ q }) {
+    const { key, picker } = await groupPicker(q, "/peers");
+    if (!key) return [h("h1", {}, "Peers"), h("p", { class: "muted" }, "No group yet.")];
+    const [members, cards] = await Promise.all([api("groups/" + key + "/members"), api("groups/" + key + "/cards")]);
+    return [h("h1", {}, "Peers"), h("form", { class: "filters" }, picker),
+      h("h2", {}, "Members"),
+      table([["Peer"], ["Roles"], ["Endpoints"], ["Channel"], ["State"]], members.map((m) => h("tr", {},
+        h("td", { class: "id" }, m.peer, m.self ? " (this PWS)" : ""),
+        h("td", {}, (m.roles || []).join(", ")),
+        h("td", { class: "id" }, (m.endpoints || []).join(" ")),
+        h("td", {}, m.self ? "" : (m.channel || "") + (m.transport ? " over " + m.transport : "")),
+        h("td", {}, m.self ? "here" : m.suspect ? h("span", { class: "pill bad" }, "suspect") : "alive")))),
+      h("h2", {}, "Agents"),
+      table([["Agent"], ["Description"], ["Consumes"], ["Produces"], ["Card expires"]], cards.map((c) => h("tr", {},
+        h("td", { class: "id" }, c.agent), h("td", {}, c.description),
+        h("td", {}, (c.consumes || []).map(typeName).join(", ")), h("td", {}, (c.produces || []).map(typeName).join(", ")),
+        h("td", {}, when(c.expires)))))];
+  },
+
+  async "/access"() {
+    const [access, groups, requests] = await Promise.all([api("access"), api("groups"), api("join-requests")]);
+    const e = access.exposure;
+    const mode = h("select", { id: "exp-mode" },
+      h("option", { value: "loopback", selected: e.mode === "loopback" }, "loopback: this machine only"),
+      h("option", { value: "network", selected: e.mode === "network" }, "network: this machine and allowed ranges"));
+    const address = h("input", { id: "exp-address", value: e.address, placeholder: "en0, or 192.168.1.20; blank picks one" });
+    const allow = h("input", { id: "exp-allow", value: (e.allow || []).join(", "), placeholder: "192.168.1.0/24; blank is the subnet" });
+    const openGroups = groups.filter((g) => g.admission === "open").map((g) => g.name);
+    const exposure = h("form", { class: "filters", on: { submit: async (ev) => {
+      ev.preventDefault();
+      if (mode.value === "network" && openGroups.length
+        && !confirm("Anyone in the allowed ranges can join your open groups (" + openGroups.join(", ") + "). Go on?")) return;
+      try {
+        await change("POST", "exposure", { mode: mode.value, address: address.value.trim(),
+          allow: allow.value.split(",").map((x) => x.trim()).filter(Boolean) });
+        await afterRestart("Exposure " + mode.value);
+      } catch (err) { say(err.message); }
+    } } }, h("label", { for: "exp-mode" }, "Exposure", mode), h("label", { for: "exp-address" }, "Address", address),
+      h("label", { for: "exp-allow" }, "Allowed ranges", allow), h("button", { type: "submit" }, "Apply"));
+
+    const act = (id, verb, body) => async () => {
+      try { await change("POST", "join-requests/" + id + "/" + verb, body); say("Done."); render(); } catch (err) { say(err.message); }
+    };
+    const reqRows = requests.slice().reverse().map((r) => h("tr", {},
+      h("td", {}, h("strong", {}, r.name || "unnamed"), r.note ? h("div", { class: "muted" }, r.note) : null),
+      h("td", {}, r.group), h("td", { class: "mono" }, h("strong", {}, r.code)), h("td", { class: "id" }, short(r.peer)),
+      h("td", { class: "id" }, r.source), h("td", {}, when(r.created)), h("td", {}, h("span", { class: "pill" }, r.status)),
+      h("td", {}, r.status === "pending" ? h("div", { class: "row" },
+          h("button", { type: "button", on: { click: act(r.id, "approve") } }, "Approve"),
+          h("button", { type: "button", class: "quiet", on: { click: act(r.id, "deny", { reason: "" }) } }, "Deny"))
+        : r.status === "approved" ? h("button", { type: "button", class: "quiet", on: { click: async () => {
+          if (confirm("Revoke the approval of " + (r.name || short(r.peer)) + "? It leaves the group now.")) await act(r.id, "revoke")();
+        } } }, "Revoke") : null)));
+
+    const inviteGroups = groups.filter((g) => g.admission === "invite" && g.founded);
+    const inviteSections = [];
+    for (const g of inviteGroups) {
+      const list = await api("groups/" + g.key + "/invites");
+      const label = h("input", { id: "inv-label-" + g.key, placeholder: "who it is for", maxlength: 64 });
+      const days = h("input", { id: "inv-days-" + g.key, type: "number", min: 1, max: 90, value: 7 });
+      const mint = h("form", { class: "filters", on: { submit: async (ev) => {
+        ev.preventDefault();
+        try { await change("POST", "groups/" + g.key + "/invites", { label: label.value, days: Number(days.value) }); say("Invite made."); render(); }
+        catch (err) { say(err.message); }
+      } } }, h("label", { for: "inv-label-" + g.key }, "Label", label), h("label", { for: "inv-days-" + g.key }, "Days", days),
+        h("button", { type: "submit" }, "Make an invite"));
+      inviteSections.push(h("h3", {}, g.name), mint,
+        table([["Label"], ["Expires"], ["Status"], ["Key"]], list.slice().reverse().map((i) => h("tr", {},
+          h("td", {}, i.label), h("td", {}, when(i.notAfter)),
+          h("td", {}, h("span", { class: "pill" + (i.live ? "" : " bad") }, i.revoked ? "revoked" : i.live ? "live" : "expired")),
+          h("td", {}, i.live ? h("div", { class: "row" }, copyButton(i.key, "Copy key"), copyButton(i.url, "Copy link"),
+            i.local ? h("span", { class: "muted" }, "used by this machine's clients")
+              : h("button", { type: "button", class: "quiet", on: { click: async () => {
+                if (!confirm("Revoke \"" + i.label + "\"? Peers that joined with it leave the group now.")) return;
+                try { await change("DELETE", "invites/" + i.code); say("Revoked."); render(); } catch (err) { say(err.message); }
+              } } }, "Revoke")) : null)))));
+    }
+
+    return [h("h1", {}, "Access"),
+      h("p", { class: "lede" }, "Who reaches this PWS, and who may join its invite groups."),
+      h("h2", {}, "Exposure"),
+      h("p", { class: "muted" }, e.mode === "network"
+        ? "Listening on " + e.bound + " for " + (e.allowed || []).join(", ") + ". Network peers use TLS; the web UI stays on this machine. Beacon: " + e.beacon
+        : "Only programs on this machine reach the PWS."),
+      exposure,
+      h("h2", {}, "Join requests"),
+      h("p", { class: "muted" }, "Approve a request only when the code matches the one the requester sees."),
+      table([["From"], ["Group"], ["Code"], ["Peer"], ["Address"], ["Asked"], ["Status"], [h("span", { class: "visually-hidden" }, "Actions")]], reqRows),
+      h("h2", {}, "Invites"),
+      inviteGroups.length ? inviteSections : h("p", { class: "muted" }, "Found a group with invite admission on the Groups page to make invites.")];
+  },
+
+  async "/log"({ q }) {
+    const { groups } = await groupPicker(q, "/log");
+    const qs = new URLSearchParams();
+    for (const k of ["day", "kind", "group", "actor", "q"]) if (q.get(k)) qs.set(k, q.get(k));
+    const log = await api("log?" + qs);
+    const day = h("select", { name: "day" }, h("option", { value: "" }, "today"),
+      log.days.map((d) => h("option", { value: d, selected: d === q.get("day") }, d)));
+    const kind = h("select", { name: "kind" }, [["", "every kind"], ["member", "members"], ["card", "agents"], ["entry", "entries"], ["file", "files"], ["group", "groups"], ["join", "join requests"], ["invite", "invites"], ["exposure", "exposure"], ["pws", "the PWS"]]
+      .map(([v, l]) => h("option", { value: v, selected: v === (q.get("kind") || "") }, l)));
+    const group = h("select", { name: "group" }, h("option", { value: "" }, "every group"),
+      groups.map((g) => h("option", { value: g.id, selected: g.id === q.get("group") }, g.name)));
+    const text = h("input", { name: "q", type: "search", value: q.get("q") || "" });
+    const actor = h("input", { name: "actor", type: "search", value: q.get("actor") || "", placeholder: "peer or peer/agent" });
+    const form = h("form", { class: "filters", on: { submit: (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const next = {};
+      for (const [k, v] of f.entries()) if (v) next[k] = v;
+      location.hash = link("/log", next);
+    } } }, h("label", {}, "Day (UTC)", day), h("label", {}, "Kind", kind), h("label", {}, "Group", group),
+      h("label", {}, "Who", actor), h("label", {}, "Text", text), h("button", { type: "submit" }, "Filter"));
+    return [h("h1", {}, "Log"),
+      h("p", { class: "lede" }, "What happened, newest first. A line names types, spaces, peers, and agents, never an entry's value or a file's content."),
+      form,
+      table([["Time"], ["Kind"], ["What"], ["Who"]], log.lines.map((l) => h("tr", {},
+        h("td", {}, when(l.t)), h("td", { class: "mono" }, l.kind), h("td", {}, l.summary,
+          l.type ? h("span", { class: "muted" }, " · " + typeName(l.type)) : null,
+          l.bytes ? h("span", { class: "muted" }, " · " + bytes(Number(l.bytes))) : null),
+        h("td", { class: "id" }, short(l.actor)))))];
+  },
+
+  async "/signin"({ q }) {
+    const input = h("input", { id: "token", type: "password", autocomplete: "off", required: true, "aria-describedby": "where" });
+    const form = h("form", { class: "signin", on: { submit: async (e) => {
+      e.preventDefault();
+      const res = await fetch(API + "session", { method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: input.value }) });
+      if (res.ok) { input.value = ""; location.hash = "#/"; } else { say("That is not this PWS's token."); }
+    } } },
+      h("label", { for: "token" }, "Install token"), input,
+      h("p", { id: "where", class: "muted" }, "It is in ~/.agentspaces/pws/token, readable only by you."),
+      h("button", { type: "submit" }, "Sign in"));
+    return [h("h1", {}, "Sign in"),
+      q.get("link") === "expired" ? h("p", { class: "pill bad" }, "That sign-in link has expired or was used. Run the open command again.") : null,
+      h("p", { class: "lede" }, "Run this on the machine the PWS runs on. It prints and opens a sign-in link good for one minute:"),
+      h("pre", {}, "java -jar agentspaces-pws-<version>-exec.jar open"),
+      h("p", { class: "muted" }, "Or paste the install token:"), form];
+  },
+};
+
+// Live updates (PWS-V-07): the log's change events redraw the page; polling every 5 s only while the stream is down.
+let live = false;
+let pending = null;
+let source = null;
+const LIVE_PAGES = new Set(["/", "/groups", "/spaces", "/sessions", "/files", "/peers", "/access", "/log"]);
+function quiet() {
+  const typing = document.activeElement && document.activeElement !== main && main.contains(document.activeElement);
+  return !document.hidden && !typing && !document.querySelector("details[open]");
+}
+function connect() {
+  if (source) return;
+  source = new EventSource(API + "events");
+  source.onopen = () => { live = true; };
+  source.addEventListener("change", () => {
+    if (!LIVE_PAGES.has(params().path)) return;
+    clearTimeout(pending);
+    pending = setTimeout(() => { if (quiet()) refresh(); }, 300);
+  });
+  source.onerror = () => { live = false; };
+}
+
+async function render() {
+  clearInterval(timer);
+  const { path, q } = params();
+  const page = pages[path] || pages["/"];
+  for (const a of document.querySelectorAll("#nav a")) {
+    const target = a.getAttribute("href").slice(1);
+    if (target === path || (target !== "/" && path.startsWith(target))) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  try {
+    const content = await page({ q });
+    main.replaceChildren(...[content].flat(2).filter(Boolean));
+    document.getElementById("signout").hidden = path === "/signin";
+    document.title = (path === "/" ? "Home" : path.slice(1).replace(/^./, (c) => c.toUpperCase())) + " · AgentSpaces PWS";
+    if (LIVE_PAGES.has(path)) {
+      connect();
+      timer = setInterval(() => { if (!live && quiet()) refresh(); }, 5000);
+    }
+  } catch (err) {
+    if (err.message !== "signed out") main.replaceChildren(h("h1", {}, "Something went wrong"), h("p", { class: "muted" }, err.message));
+  }
+}
+
+async function refresh() {
+  const { path, q } = params();
+  try {
+    const content = await pages[path]({ q });
+    main.replaceChildren(...[content].flat(2).filter(Boolean));
+  } catch { /* the next tick tries again */ }
+}
+
+document.getElementById("signout").addEventListener("click", async () => {
+  await fetch(API + "session", { method: "DELETE", credentials: "same-origin" });
+  if (source) { source.close(); source = null; live = false; }
+  location.hash = "#/signin";
+});
+window.addEventListener("hashchange", () => { render(); main.focus(); });
+render();

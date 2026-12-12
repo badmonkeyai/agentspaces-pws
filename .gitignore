@@ -1,0 +1,22 @@
+# AgentSpaces PWS repository.
+
+target/
+dependency-reduced-pom.xml
+*.class
+hs_err_pid*
+replay_pid*
+.idea/
+.vscode/
+*.iml
+.DS_Store
+*.log
+
+# Keys, tokens, and a PWS directory made inside the clone never belong in the repository.
+keys/
+token
+pws.lock
+*.key
+*.pem
+*.p12
+.env
+.env.*
