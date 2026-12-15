@@ -82,7 +82,7 @@
     <!-- The MCP Java SDK's stable line, specification 2025-11-25 (agentspaces-harness.md section 2). -->
     <!-- Jackson above the Boot managed version, as the sibling projects pin it. -->
     <jackson.version>2.21.7</jackson.version>
-    <jackson3.version>3.1.7</jackson3.version>
+    <jackson3.version>3.3.0</jackson3.version>
     <junit.version>5.13.4</junit.version>
     <assertj.version>3.27.7</assertj.version>
 
