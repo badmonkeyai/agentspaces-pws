@@ -60,6 +60,11 @@ record PwsDirectory(Path root) {
         return root.resolve("log");
     }
 
+    /** The durable copy of every space, {@code spaces/<group id>/<space>.state} (srad/durable-spaces.md). */
+    Path spaces() {
+        return root.resolve("spaces");
+    }
+
     /** The process log, {@code logs/pws.log}, rolled at 10 MB (PWS-Q-MNT-02); {@code log/} is the activity log. */
     Path processLog() {
         return root.resolve("logs").resolve("pws.log");

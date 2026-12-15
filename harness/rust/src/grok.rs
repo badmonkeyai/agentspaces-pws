@@ -50,6 +50,7 @@ pub async fn hook(name: &str, input: &Value, client: &HarnessClient, env: &Env) 
     if !answer.is_ok() {
         return native::quiet(name).into();
     }
+    crate::hooks::cache::cache(client, &event.session, env, &crate::hooks::cache::targets("grok", name, input)).await;
     let gate = env.get("AGENTSPACES_STOP_NOTE") != Some("0") && !event.stop_active;
     match name {
         // The model reads a PreToolUse answer's additionalContext (observed, grok 2.0.15).

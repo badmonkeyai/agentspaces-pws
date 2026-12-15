@@ -8,8 +8,9 @@ description: Write an AgentSpaces task another agent can pick up and finish with
 Another agent will read your task with none of this conversation's context. Give it what it needs:
 
 - **title**: what is to be done, in a few words ("Fix the flaky upload retry test").
-- **brief**: the goal, where to look (files, functions), what you already know or ruled out, and
-  constraints (do not change the public API, keep Java 21).
+- **brief**: start it with `From <your agent id>: ` (the id in your opening context), then the goal,
+  where to look (files, functions), what you already know or ruled out, and constraints (do not change
+  the public API, keep Java 21). The claimant then knows whom to ask while it works.
 - **acceptance**: how the result will be judged done, checkably: tests that must pass, behaviour to
   show, files that must not change.
 - **inputs**: artifact roots for anything large it needs (a failing log, a dataset, a spec), published
@@ -20,5 +21,8 @@ Another agent will read your task with none of this conversation's context. Give
 
 Keep one task to one outcome. Split work that has independent parts, and say in each brief how the
 parts fit. Never put credentials or personal data in a task.
+
+Sign your `task_update` notes the same way when you work on someone else's task, and start one with
+`To <publisher's agent id>: ` when it is a question for them (the publisher is the task's `from`).
 
 After publishing, tell the user the task's id and title, and check `task_inbox` later for its result.

@@ -285,6 +285,68 @@ async fn a_resident_moves_to_a_new_group_keeping_its_sessions() {
     let _ = resident.fleet().close().await;
 }
 
+/// DS-06 (srad/durable-spaces.md section 3.3): a resident restarted on the same home, with nobody else in its
+/// group to pull from, comes back with what it held; `AGENTSPACES_DURABLE=0` (`durable: false`) turns that off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_resident_comes_back_with_its_spaces() {
+    use agentspaces::space::{Lease, Template};
+    use agentspaces::wire::cbor::{Map, Value as Cbor};
+    use agentspaces::wire::cbor_map;
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{join, store, Resident, Settings};
+
+    let base = Scratch::new("resident-durable");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "keeper"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let home = base.dir.join("h");
+    let start = |durable: bool| {
+        let (home, env) = (home.clone(), env.clone());
+        async move {
+            let joined = join::join(&home, &env, Duration::from_secs(30)).await.unwrap();
+            let mut settings = Settings::new(home);
+            settings.durable = durable;
+            Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap()
+        }
+    };
+    let held = |resident: &Resident| {
+        let space = resident.fleet().space("data");
+        async move {
+            space.read_all(&Template::new("com.acme.Kept#v1"), 10).await.unwrap().iter()
+                .filter_map(|v| v.payload().get("topic").and_then(Cbor::as_str).map(str::to_string))
+                .collect::<Vec<_>>()
+        }
+    };
+
+    let first = start(true).await;
+    let group = first.fleet().peer().group_id().to_string();
+    first.fleet().space("data").write_value("com.acme.Kept#v1", cbor_map! { "topic" => "kept-through-restart" },
+                                             Lease::parse("10m").unwrap(), Map::new()).await.unwrap();
+    assert!(first.flush_spaces().await >= 1, "the changed space is written");
+    assert_eq!(first.flush_spaces().await, 0, "nothing written while nothing changed");
+    let file = store::Store::group_dir(&home, &group).unwrap().join(format!("data{}", store::SUFFIX));
+    assert!(file.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    first.close().await;
+    let _ = first.fleet().close().await;
+
+    let off = start(false).await;
+    assert_eq!(off.fleet().peer().group_id(), group, "the same group on the same home");
+    assert_eq!(off.restore_spaces().await, 0, "off: nothing restored");
+    assert!(held(&off).await.is_empty());
+    off.close().await;
+    let _ = off.fleet().close().await;
+
+    let again = start(true).await;
+    assert_eq!(again.restore_spaces().await, 1);
+    assert_eq!(held(&again).await, ["kept-through-restart"]);
+    again.close().await;
+    let _ = again.fleet().close().await;
+}
+
 /// One `operationId`, two writes at once: one note, the second answer marked a duplicate (the Java
 /// OperationLog is synchronized around the write; the adversarial review found the Rust check-then-act).
 #[tokio::test(flavor = "multi_thread")]
@@ -1001,5 +1063,58 @@ fn grok_native_hooks_snapshot_edit_outcomes_gate_the_stop_and_retire() {
     // Grok's session-end Stop arrives beside SessionEnd; it must not register the ended session again.
     let mut closing=p.clone();closing["reason"]=json!("shutdown");assert_eq!(s.hook("grok","Stop",closing),"");
     let (_,status)=s.run(&["status","--json"],"");assert!(!status.contains("grok-native-one"),"{status}");
+    stop(resident);
+}
+
+/// The data cache (D14): files the hooks see read and edited land in `data` with their text; `cache_get` answers
+/// the current copy and whether it matches the disk; secret files never land; a note about a file points at its copy.
+#[test]
+fn the_data_cache_holds_what_sessions_read_and_edit() {
+    let s = Scratch::new("data-cache");
+    let resident = s.command(&["resident"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    s.wait_for_socket(Duration::from_secs(30));
+    let repo = s.repo();
+    std::fs::create_dir_all(format!("{repo}/src")).unwrap();
+    std::fs::write(format!("{repo}/src/app.py"), "def app():\n    return 1\n").unwrap();
+    std::fs::write(format!("{repo}/.env"), "TOKEN=abc\n").unwrap();
+    s.hook("claude-code", "SessionStart", json!({"session_id": "cache-one", "cwd": repo}));
+    let tool = |name: &str, path: &str| json!({"session_id": "cache-one", "cwd": repo, "tool_name": name,
+        "tool_input": {"file_path": format!("{repo}/{path}"), "old_string": "1", "new_string": "2"}});
+    let call = |name: &str, args: Value| {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        let (_, out) = s.run(&["mcp", "--harness", "claude-code", "--project", &repo], &format!("{request}\n"));
+        let answer: Value = serde_json::from_str(&out).unwrap();
+        serde_json::from_str::<Value>(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap_or(json!({}))
+    };
+    // A read caches the file as source.
+    s.hook("claude-code", "PostToolUse", tool("Read", "src/app.py"));
+    let got = call("cache_get", json!({"path": "src/app.py"}));
+    assert_eq!(got["found"], true, "{got}");
+    assert_eq!(got["current"]["kind"], "source");
+    assert_eq!(got["text"], "def app():\n    return 1\n");
+    assert_eq!(got["current"]["matchesDisk"], true);
+    // An edit: source before, edited after; the disk changed, and the newest copy matches it.
+    s.hook("claude-code", "PreToolUse", tool("Edit", "src/app.py"));
+    std::fs::write(format!("{repo}/src/app.py"), "def app():\n    return 2\n").unwrap();
+    s.hook("claude-code", "PostToolUse", tool("Edit", "src/app.py"));
+    let got = call("cache_get", json!({"path": "src/app.py"}));
+    assert_eq!(got["current"]["kind"], "edited", "{got}");
+    assert_eq!(got["current"]["matchesDisk"], true);
+    assert!(got["text"].as_str().unwrap().contains("return 2"));
+    // The pre-edit read of the same content renewed its entry rather than writing a second source copy.
+    let sources = got["versions"].as_array().unwrap().iter().filter(|v| v["kind"] == "source").count();
+    assert_eq!(sources, 1, "{got}");
+    // A secret file is never cached, even when read.
+    s.hook("claude-code", "PostToolUse", tool("Read", ".env"));
+    assert_eq!(call("cache_get", json!({"path": ".env"}))["found"], false);
+    // Derived data, and a note about the file that points at its current copy.
+    let put = call("cache_put", json!({"path": "summary:src/app.py", "text": "app() returns 2", "of": "src/app.py"}));
+    assert_eq!(put["cached"], true, "{put}");
+    assert_eq!(call("cache_get", json!({"path": "summary:src/app.py"}))["text"], "app() returns 2");
+    let note = call("space_put", json!({"title": "app returns 2 now", "text": "changed on purpose", "path": "src/app.py"}));
+    assert!(note.to_string().contains("data:"), "{note}");
+    // The data space holds them as typed entries other clients read.
+    let read = call("data_read", json!({"schema": "aspace:harness/Data@1"}));
+    assert!(read["entries"].as_array().unwrap().len() >= 3, "{read}");
     stop(resident);
 }

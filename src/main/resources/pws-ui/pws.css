@@ -31,11 +31,41 @@
   --red-soft: #f6e1e3;
   --shadow: 6px 7px 0 #292832;
   --shadow-sm: 3px 3px 0 #292832;
-  --shadow-btn: 3px 3px 0 #a8a0b4;
+  --shadow-btn-color: #a8a0b4;
+  --shadow-btn: 3px 3px 0 var(--shadow-btn-color);
   --mono: "DM Mono", "Courier New", monospace;
   --sans: "DM Sans", Arial, sans-serif;
   --display: "Space Grotesk", Arial, sans-serif;
   color-scheme: light;
+}
+
+/* ---------- dark theme (web/site-template/darkmode): the same wall after hours ----------
+   theme.js sets data-theme on <html> from the toggle or the system setting. Ink becomes cream, paper near-black,
+   the hard shadow purple; the mint, purple and post-it accents keep their hue. --white is the deepest surface and
+   the text on ink-filled controls, so the ink button turns into a cream button with dark text. */
+:root[data-theme="dark"] {
+  --ink: #ece8df;
+  --ink-2: #ddd7ca;
+  --paper: #17181e;
+  --bar: #1c1d24;
+  --card: #21222b;
+  --white: #121318;
+  --muted: #a9a6b3;
+  --line: #4f4a5c;
+  --line-soft: #2f2d38;
+  --purple: #b9abcf;
+  --lav: #3a3349;
+  --lav2: #2a2634;
+  --mint: #82dbb5;
+  --mint-soft: #1d3a2e;
+  --green: #8fd3a8;
+  --postit: #4a4422;
+  --red: #f29aa5;
+  --red-soft: #3e1d24;
+  --shadow: 6px 7px 0 #4d4461;
+  --shadow-sm: 3px 3px 0 #4d4461;
+  --shadow-btn-color: #6a5f80;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -66,7 +96,12 @@ nav a { display: block; padding: 8px 11px; color: var(--ink); text-decoration: n
   border: 1.5px solid transparent; transition: background-color 0.12s, border-color 0.12s; }
 nav a:hover { color: var(--ink); background: var(--lav2); border-color: var(--line); }
 nav a[aria-current="page"] { background: var(--ink); color: var(--white); border-color: var(--ink); box-shadow: 2px 2px 0 var(--mint); }
-#signout { margin-left: auto; }
+/* the theme toggle (web/site-template/darkmode snippet-html-theme-toggle.html): right of the pages, before Sign out */
+button.theme-toggle { margin-left: auto; gap: 7px; min-height: 34px; padding: 0 12px; font: 500 11px/1 var(--mono);
+  letter-spacing: 0.1em; color: var(--ink); background: var(--card); box-shadow: 3px 3px 0 var(--mint); }
+button.theme-toggle:hover { color: var(--ink); background: var(--card); transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--mint); }
+button.theme-toggle:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--mint); }
+button.theme-toggle [data-theme-icon] { font-size: 14px; line-height: 1; }
 
 /* ---------- page ---------- */
 main { max-width: 1320px; margin: 0 auto; padding: 34px 32px 80px; }
@@ -145,8 +180,8 @@ button, a.button { display: inline-flex; align-items: center; justify-content: c
   letter-spacing: 0.04em; text-transform: uppercase; text-decoration: none; cursor: pointer; padding: 11px 16px; min-height: 38px;
   color: var(--white); background: var(--ink); border: 1.5px solid var(--ink); border-radius: 0; box-shadow: var(--shadow-btn);
   transition: transform 0.12s, box-shadow 0.12s, background-color 0.12s; }
-button:hover, a.button:hover { color: var(--white); transform: translate(-2px, -2px); box-shadow: 5px 5px 0 #a8a0b4; }
-button:active, a.button:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 #a8a0b4; }
+button:hover, a.button:hover { color: var(--white); transform: translate(-2px, -2px); box-shadow: 5px 5px 0 var(--shadow-btn-color); }
+button:active, a.button:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--shadow-btn-color); }
 button.quiet { color: var(--ink); background: var(--card); }
 button.quiet:hover { color: var(--ink); background: var(--white); }
 button:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }

@@ -105,8 +105,10 @@ formula's `brew services start agentspaces` runs the resident as a service.
 - **Hooks fail open.** A harness hook that cannot reach the resident, or runs past its budget
   (`AGENTSPACES_HOOK_BUDGET_MS`), exits cleanly and lets the harness go on. A Codex `Stop` hook prints `{}`.
 - **The harness CLI never speaks the wire.** It talks only to the resident's API.
-- **Edits are notes, not content.** Live sharing records which file a session edits and how many lines,
-  never the text of the edit.
+- **Notes are statements; the data cache holds text.** Live sharing records which file a session edits and how
+  many lines, never the text. File text goes only to the data cache (`aspace:harness/Data@1` in the `data` space,
+  agentspaces-harness.md D14), through its guards: secret files, binaries and large files are never cached, text is
+  redacted first, and `AGENTSPACES_CACHE=0` or a repository's `"cache": false` turns it off.
 - **Plugins pass their validators.** `claude plugin validate` for Claude Code, and the vendored Agent
   Plugins 1.0 schemas in `harness/plugins/schemas` for Codex.
 - **A test for each fix.** Add the test that fails without the change.

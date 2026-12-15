@@ -24,6 +24,7 @@
 //! `{"hookSpecificOutput": {"hookEventName": ..., "additionalContext": ...}}` from stdout.
 
 pub mod activity;
+pub mod cache;
 
 use serde_json::{Value, json};
 
@@ -226,7 +227,13 @@ impl Hook {
                 }
                 String::new()
             }
-            Handler::Activity { extract, render } => self.activity(input, client, env, extract, render).await,
+            Handler::Activity { extract, render } => {
+                let out = self.activity(input, client, env, extract, render).await;
+                if let Some(session_id) = text(input, "session_id") {
+                    cache::cache(client, &session_id, env, &cache::targets(self.harness, self.event, input)).await;
+                }
+                out
+            }
         }
     }
 

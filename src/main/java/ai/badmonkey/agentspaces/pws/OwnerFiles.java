@@ -53,6 +53,11 @@ final class OwnerFiles {
 
     /** Writes {@code text} to {@code file} owner-only, through a temporary file and a move. */
     static void write(Path file, String text) {
+        write(file, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Writes {@code bytes} to {@code file} owner-only, through a temporary file and a move. */
+    static void write(Path file, byte[] bytes) {
         try {
             Path parent = file.toAbsolutePath().getParent();
             Files.createDirectories(parent);
@@ -61,7 +66,7 @@ final class OwnerFiles {
                 if (posix(temp)) {
                     Files.setPosixFilePermissions(temp, FILE);
                 }
-                Files.writeString(temp, text, StandardCharsets.UTF_8);
+                Files.write(temp, bytes);
                 try {
                     Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 } catch (AtomicMoveNotSupportedException e) {

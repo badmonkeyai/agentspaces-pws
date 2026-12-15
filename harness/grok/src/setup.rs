@@ -54,6 +54,41 @@ fn hash(text: &str) -> String {
 fn digest() -> String {
     hash(&format!("{}{}{:?}", CONFIG_BLOCK, rule_block(), files()))
 }
+/// What an earlier build installed, read back from disk: its config block, its rule block and its owned files
+/// (the same paths as this build's). An untouched installation hashes to the digest its receipt recorded, the
+/// same way [`digest`] hashes this build's.
+type Owned = (String, String, BTreeMap<String, String>);
+fn installed(root: &Path) -> Result<Owned, String> {
+    let block = |text: &str, start: &str, end: &str| -> Option<String> {
+        let from = text.find(start)?;
+        let to = text[from..].find(end)? + from + end.len();
+        Some(text[from..to].to_string())
+    };
+    let config = read(&root.join("config.toml"))?;
+    let rules = read(&root.join("AGENTS.md"))?;
+    let cfg = block(&config, "# BEGIN AgentSpaces Grok managed\n", "# END AgentSpaces Grok managed\n")
+        .ok_or("the owned config block is missing")?;
+    let rule = block(&rules, RULE_START, RULE_END).ok_or("the owned rule block is missing")?;
+    let mut owned = BTreeMap::new();
+    for path in files().keys() {
+        owned.insert(path.clone(), read(&root.join(path))?);
+    }
+    Ok((cfg, rule, owned))
+}
+fn digest_of((cfg, rule, owned): &Owned) -> String {
+    hash(&format!("{cfg}{rule}{owned:?}"))
+}
+/// The content a receipt owns: this build's, or an earlier build's read back and verified against the receipt.
+fn owned_by(root: &Path, record: &Value) -> Result<Owned, String> {
+    if record["digest"] == digest() {
+        return Ok((CONFIG_BLOCK.into(), rule_block(), files().into_iter().map(|(k, v)| (k, v.to_string())).collect()));
+    }
+    let earlier = installed(root)?;
+    if record["digest"].as_str() != Some(digest_of(&earlier).as_str()) {
+        return Err("the installation differs from what its receipt recorded (modified, or not ours); kept unchanged".into());
+    }
+    Ok(earlier)
+}
 fn receipt(home: &Path) -> PathBuf {
     home.join("grok/receipt.json")
 }
@@ -265,11 +300,19 @@ pub fn install(
         ]);
     }
     let discovery = inspect(&native(&["inspect".into(), "--json".into()])?, root, false)?;
+    let mut upgraded = false;
     if receipt(home).exists() {
         let record: Value =
             serde_json::from_str(&read(&receipt(home))?).map_err(|e| e.to_string())?;
-        check(root, &record)?;
-    } else {
+        if record["digest"] != digest() {
+            // An earlier build's installation: verified against its receipt, removed, then installed fresh.
+            uninstall(home, root, false)?;
+            upgraded = true;
+        } else {
+            check(root, &record)?;
+        }
+    }
+    if !receipt(home).exists() {
         let config = read(&root.join("config.toml"))?;
         let rules = read(&root.join("AGENTS.md"))?;
         let parsed = parse(&config)?;
@@ -322,7 +365,11 @@ pub fn install(
         serde_json::from_str(&read(&receipt(home))?).map_err(|e| e.to_string())?;
     record["effectiveDiscovery"] = json!(true);
     write(&receipt(home), &record.to_string())?;
-    Ok(vec!["owned native Grok components installed and effective discovery verified; model adoption remains unverified".into()])
+    let mut out = vec!["owned native Grok components installed and effective discovery verified; model adoption remains unverified".to_string()];
+    if upgraded {
+        out.insert(0, "the earlier build's components were verified against their receipt and replaced".into());
+    }
+    Ok(out)
 }
 pub fn uninstall(home: &Path, root: &Path, dry: bool) -> Result<Vec<String>, String> {
     if !receipt(home).exists() {
@@ -331,27 +378,25 @@ pub fn uninstall(home: &Path, root: &Path, dry: bool) -> Result<Vec<String>, Str
         ]);
     }
     let record: Value = serde_json::from_str(&read(&receipt(home))?).map_err(|e| e.to_string())?;
-    if record["schemaVersion"] != 1
-        || record["digest"] != digest()
-        || record["root"].as_str() != root.to_str()
-    {
-        return Err("receipt does not match this Grok package/root; kept unchanged".into());
+    if record["schemaVersion"] != 1 || record["root"].as_str() != root.to_str() {
+        return Err("receipt does not match this Grok root; kept unchanged".into());
     }
+    let (owned_config, owned_rule, owned_files) = owned_by(root, &record)?;
     if dry {
         return Ok(vec!["would remove only unchanged owned files/blocks; preserve modifications and backups; no changes".into()]);
     }
     let mut kept = Vec::new();
-    for (path, content) in files() {
+    for (path, content) in &owned_files {
         let path = root.join(path);
-        if read(&path)? == content {
+        if &read(&path)? == content {
             std::fs::remove_file(path).map_err(|e| e.to_string())?;
         } else if path.exists() {
             kept.push(path.display().to_string());
         }
     }
     for (path, block) in [
-        ("config.toml", CONFIG_BLOCK.to_string()),
-        ("AGENTS.md", rule_block()),
+        ("config.toml", owned_config),
+        ("AGENTS.md", owned_rule),
     ] {
         let path = root.join(path);
         let text = read(&path)?;
@@ -441,6 +486,35 @@ mod tests {
         assert!(global_rule(root, Path::new("/home/user/.grok/AGENTS.md")));
         assert!(!global_rule(root, Path::new("/home/user/project/AGENTS.md")));
         assert!(!global_rule(root, Path::new("/home/user/.grok/OTHER.md")));
+    }
+    #[test]
+    fn an_earlier_build_is_upgraded_and_a_modified_one_is_kept() {
+        let home = scratch();
+        let root = home.join("native");
+        write(&root.join("config.toml"), "model = 'm'\n").unwrap();
+        write(&root.join("AGENTS.md"), "Mine.\n").unwrap();
+        let mut native = |_: &[String]| Ok(report(&root, root.join("hooks/agentspaces.json").exists()).to_string());
+        install(&home, &root, false, &mut native).unwrap();
+        // As if an earlier build had installed a different skill: its receipt records that content's digest.
+        let skill = root.join("skills/agentspaces-memory/SKILL.md");
+        write(&skill, "an earlier build's skill\n").unwrap();
+        let mut record: Value = serde_json::from_str(&read(&receipt(&home)).unwrap()).unwrap();
+        record["digest"] = json!(digest_of(&installed(&root).unwrap()));
+        write(&receipt(&home), &record.to_string()).unwrap();
+        let out = install(&home, &root, false, &mut native).unwrap();
+        assert!(out[0].contains("replaced"), "{out:?}");
+        assert_eq!(read(&skill).unwrap(), files()["skills/agentspaces-memory/SKILL.md"]);
+        assert!(read(&root.join("config.toml")).unwrap().starts_with("model = 'm'\n"));
+        assert_eq!(read(&root.join("config.toml")).unwrap().matches(CONFIG_BLOCK).count(), 1);
+        // An earlier build's installation the user changed since: kept, with a diagnostic.
+        write(&skill, "an earlier build's skill\n").unwrap();
+        let mut record: Value = serde_json::from_str(&read(&receipt(&home)).unwrap()).unwrap();
+        record["digest"] = json!(digest_of(&installed(&root).unwrap()));
+        write(&receipt(&home), &record.to_string()).unwrap();
+        write(&skill, "the user edited this\n").unwrap();
+        assert!(install(&home, &root, false, &mut native).unwrap_err().contains("differs"));
+        assert_eq!(read(&skill).unwrap(), "the user edited this\n");
+        std::fs::remove_dir_all(home).ok();
     }
     #[test]
     fn owned_install_preserves_toml_comments_rules_and_is_idempotent() {

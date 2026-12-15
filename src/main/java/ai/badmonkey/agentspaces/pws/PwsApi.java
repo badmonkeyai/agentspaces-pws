@@ -27,6 +27,7 @@ import ai.badmonkey.agentspaces.identity.PeerIdentity;
 import ai.badmonkey.agentspaces.peering.membership.GroupMembership;
 import ai.badmonkey.agentspaces.peering.node.GroupRuntime;
 import ai.badmonkey.agentspaces.space.replicated.ReplicatedSpace;
+import ai.badmonkey.agentspaces.space.replicated.TakeClaim;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -38,7 +39,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -173,13 +176,7 @@ final class PwsApi {
                 // types it registered, so it never counts another peer's application entries. Written is every
                 // entry the replica knows (until a tombstone is collected), in progress a present entry a taker
                 // holds a live claim on, queued the other present ones.
-                int inProgress = 0;
-                long now = System.currentTimeMillis();
-                for (Space.Entry<Object> entry : replicated.readAllEntries(Template.of(Object.class), ENTRY_SCAN)) {
-                    if (replicated.currentClaim(entry.entryId()).filter(c -> c.expiresAtMillis() > now).isPresent()) {
-                        inProgress++;
-                    }
-                }
+                int inProgress = replicated.claimedEntries(Template.of(Object.class), ENTRY_SCAN).size();
                 space.put("written", stats.known());
                 space.put("completed", stats.completed());
                 space.put("queued", Math.max(0, stats.present() - inProgress));
@@ -193,10 +190,18 @@ final class PwsApi {
         return out;
     }
 
-    /** One page of a space's available entries, newest first. */
+    /** One page of a space's entries, the available ones and the ones a live claim holds, newest first. */
     ObjectNode entries(AgentSpaces.GroupContext context, String spaceName, int page) {
         Space space = context.space(spaceName);
         List<Space.Entry<Object>> all = new ArrayList<>(space.readAllEntries(Template.of(Object.class), ENTRY_SCAN));
+        // readAll leaves out what a taker holds; list those too, each with its claim.
+        Map<String, TakeClaim> claims = new HashMap<>();
+        if (space instanceof ReplicatedSpace replicated) {
+            for (ReplicatedSpace.ClaimedEntry<Object> c : replicated.claimedEntries(Template.of(Object.class), ENTRY_SCAN)) {
+                all.add(c.entry());
+                claims.put(c.entry().entryId().toString(), c.claim());
+            }
+        }
         all.sort(Comparator.comparing((Space.Entry<Object> e) -> e.issued()).reversed());
         ObjectNode out = JSON.createObjectNode();
         out.put("space", spaceName);
@@ -225,13 +230,12 @@ final class PwsApi {
             if (space instanceof ReplicatedSpace replicated) {
                 replicated.recordOf(entry.entryId()).ifPresent(r -> row.put("bytes", bytesOf(r)));
                 // An entry a taker holds a live claim on is in progress until the take lands or the claim expires.
-                replicated.currentClaim(entry.entryId())
-                        .filter(c -> c.expiresAtMillis() > System.currentTimeMillis())
-                        .ifPresent(c -> {
-                            row.put("state", "claimed");
-                            row.put("claimedBy", String.valueOf(c.holder()));
-                            row.put("claimExpires", Instant.ofEpochMilli(c.expiresAtMillis()).toString());
-                        });
+                TakeClaim c = claims.get(entry.entryId().toString());
+                if (c != null) {
+                    row.put("state", "claimed");
+                    row.put("claimedBy", String.valueOf(c.holder()));
+                    row.put("claimExpires", Instant.ofEpochMilli(c.expiresAtMillis()).toString());
+                }
             }
             ObjectNode tags = row.putObject("tags");
             if (entry.tags() != null) {

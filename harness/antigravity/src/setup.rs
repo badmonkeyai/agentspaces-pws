@@ -32,6 +32,41 @@ fn digest() -> String {
     for (path, content) in files() { all.push_str(&path); all.push_str(&hash(content.as_bytes())); }
     hash(all.as_bytes())
 }
+/// The digest of a staged package directory, hashed as [`digest`] hashes this build's files: an untouched package
+/// hashes to the digest its receipt recorded, whichever build staged it.
+fn dir_digest(dir: &Path) -> Result<String, String> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let (path, kind) = (entry.path(), entry.file_type().map_err(|e| e.to_string())?);
+            if kind.is_symlink() {
+                return Err(format!("refusing a linked package file: {}", path.display()));
+            }
+            if kind.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = path.strip_prefix(dir).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+                files.insert(rel, hash(&std::fs::read(&path).map_err(|e| e.to_string())?));
+            }
+        }
+    }
+    let mut all = String::new();
+    for (path, h) in files { all.push_str(&path); all.push_str(&h); }
+    Ok(hash(all.as_bytes()))
+}
+/// The package a receipt owns, verified: the staged directory it names, under this home, untouched.
+fn owned_package(home: &Path, receipt: &Value) -> Result<PathBuf, String> {
+    if receipt["schemaVersion"] != 1 || receipt["name"] != NAME {
+        return Err("unrecognized Antigravity installation receipt; kept unchanged".into());
+    }
+    let path = PathBuf::from(receipt["package"].as_str().unwrap_or(""));
+    if !path.starts_with(home.join("antigravity/packages")) || receipt["digest"].as_str() != Some(dir_digest(&path)?.as_str()) {
+        return Err("the staged package was modified, or differs from what its receipt recorded; nothing removed".into());
+    }
+    Ok(path)
+}
 fn read(path: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -90,6 +125,12 @@ pub fn install(home: &Path, dry: bool, native: &mut impl FnMut(&[String]) -> Res
         return Ok(vec![format!("would stage owned native package at {}", path.display()),
             "would inspect existing plugins, validate --strict, then install with agy; no files or processes changed".into()]);
     }
+    // An earlier build's installation: verified against its receipt, uninstalled, then this build installed.
+    let mut upgraded = false;
+    if receipt_path(home).exists() && read(&receipt_path(home))?["digest"] != digest() {
+        uninstall(home, false, native)?;
+        upgraded = true;
+    }
     let version = native(&["--version".into()])?;
     let current = identity(&native(&["plugin".into(), "list".into(), "--json".into()])?)?;
     let present = current.is_some();
@@ -119,18 +160,18 @@ pub fn install(home: &Path, dry: bool, native: &mut impl FnMut(&[String]) -> Res
     let receipt = json!({"schemaVersion":1,"name":NAME,"digest":digest(),"clientVersion":version.trim(),
         "package":path,"nativeIdentity":native_identity,"nativeValidated":true,"liveCertified":false});
     std::fs::write(receipt_path(home), format!("{}\n", serde_json::to_string_pretty(&receipt).unwrap())).map_err(|e| e.to_string())?;
-    Ok(vec![format!("native package installed: {}", path.display()),
-        "native validation passed; live CLI adoption and App/IDE attribution remain unverified".into()])
+    let mut out = vec![format!("native package installed: {}", path.display()),
+        "native validation passed; live CLI adoption and App/IDE attribution remain unverified".to_string()];
+    if upgraded {
+        out.insert(0, "the earlier build's package was verified against its receipt and replaced".into());
+    }
+    Ok(out)
 }
 
 pub fn uninstall(home: &Path, dry: bool, native: &mut impl FnMut(&[String]) -> Result<String, String>) -> Result<Vec<String>, String> {
     if !receipt_path(home).exists() { return Ok(vec!["no owned Antigravity installation; other plugins kept".into()]); }
     let receipt = read(&receipt_path(home))?;
-    if receipt["schemaVersion"] != 1 || receipt["name"] != NAME || receipt["digest"] != digest()
-        || receipt["package"].as_str() != package_path(home).to_str() {
-        return Err("installation receipt does not match this owned package; nothing removed".into());
-    }
-    check_package(&package_path(home))?;
+    owned_package(home, &receipt)?;
     if dry { return Ok(vec!["would uninstall only our native plugin and remove its owned receipt; no changes".into()]); }
     if let Some(current) = identity(&native(&["plugin".into(), "list".into(), "--json".into()])?)? {
         verify_identity(&receipt, &current)?;
@@ -178,6 +219,32 @@ mod tests {
         assert!(install(&home,false,&mut native).unwrap_err().contains("modified"));
         assert!(uninstall(&home,false,&mut native).unwrap_err().contains("modified"));
         assert_eq!(installs,1);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    #[test]
+    fn an_earlier_build_is_upgraded_and_a_modified_package_is_kept() {
+        // The earlier build's plugin is installed in the client.
+        let home = temp(); let mut present = true;
+        let mut native = |args: &[String]| -> Result<String, String> {
+            if args.get(1).is_some_and(|s| s == "install") { present = true; }
+            if args.get(1).is_some_and(|s| s == "uninstall") { present = false; }
+            Ok(if args.get(1).is_some_and(|s| s == "list") { if present { r#"[{"name":"agentspaces","path":"/p","source":"antigravity","enabled":true}]"# } else { "[]" } } else { "fixture" }.into())
+        };
+        // As if an earlier build had staged a different package: its own directory and digest in the receipt.
+        let old = home.join("antigravity/packages/earlier");
+        std::fs::create_dir_all(old.join("skills")).unwrap();
+        std::fs::write(old.join("plugin.json"), "{}").unwrap();
+        std::fs::write(old.join("skills/one.md"), "earlier").unwrap();
+        std::fs::write(receipt_path(&home), json!({"schemaVersion":1,"name":NAME,"digest":dir_digest(&old).unwrap(),
+            "package":old,"nativeIdentity":{"name":NAME,"path":"/p","source":"antigravity"}}).to_string()).unwrap();
+        let out = install(&home, false, &mut native).unwrap();
+        assert!(out[0].contains("replaced"), "{out:?}");
+        assert_eq!(read(&receipt_path(&home)).unwrap()["digest"], digest());
+        // A staged package changed since it was recorded: nothing removed.
+        std::fs::write(receipt_path(&home), json!({"schemaVersion":1,"name":NAME,"digest":dir_digest(&old).unwrap(),
+            "package":old,"nativeIdentity":{"name":NAME,"path":"/p","source":"antigravity"}}).to_string()).unwrap();
+        std::fs::write(old.join("skills/one.md"), "edited").unwrap();
+        assert!(install(&home, false, &mut native).unwrap_err().contains("differs"));
         std::fs::remove_dir_all(home).unwrap();
     }
     #[test]

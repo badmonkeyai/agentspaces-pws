@@ -33,7 +33,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "ExitPlanMode|TodoWrite",
+        "matcher": "ExitPlanMode|TodoWrite|Read|Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
             "type": "command",

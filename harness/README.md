@@ -1,47 +1,37 @@
 # AgentSpaces Harness
 
-AgentSpaces for AI coding harnesses: one Rust binary, `agentspaces`, that Claude Code and Codex hooks
-call, that runs as your resident fleet member, and that writes the harness records (notes, tasks,
-presence, checkpoints) the fleet's peers share. For developers who run several coding agents and want
-them to see each other's work: sessions on the fleet, the context package, shared memory through an MCP
-server and plugins for Claude Code and Codex, and, once you run `agentspaces live on`, each session's
-plans, turn results, prompts, and edit notes shared while it works. It needs no Java or Node, and it
-joins your personal workspace ([agentspaces-pws](https://github.com/badmonkeyai/agentspaces-pws)) when
-one runs.
+One Rust command, `agentspaces`, connects Claude Code, Codex, Antigravity CLI and first-party Grok Build to
+an AgentSpaces fleet. Hooks establish presence and checkpoints; MCP tools and four coordination skills
+share tasks, notes, reservations, artifacts and reviews. Each client has its own context and completion
+behavior, described in the [four-harness setup guide](docs/plugins.md).
 
-## Quick start: two harnesses see each other
+The harness lives inside [agentspaces-pws](../README.md). Its binary needs no Java or Node runtime and
+joins a running PWS, a configured fleet, or a group of its own. Live activity and the separate file cache
+have independent [sharing controls](docs/live.md).
 
-Put the `agentspaces` command on your `PATH`. From a clone with
-[agentspaces-rust](https://github.com/badmonkeyai/agentspaces-rust) checked out beside it:
+## Quick start: connect your coding client
 
-```sh
-cargo install --path rust     # the agentspaces command
-agentspaces resident &        # optional: the first hook starts it anyway
-agentspaces status            # resident unix:~/.agentspaces/resident.sock, its group, its sessions
-```
-
-Install the Claude Code plugin (hooks, the MCP server, and the memory skill), and wire Codex as
-[docs/plugins.md](docs/plugins.md) says:
+Run from the **agentspaces-pws repository root**, with
+[agentspaces-rust](https://github.com/badmonkeyai/agentspaces-rust) checked out beside that repository:
 
 ```sh
-claude plugin marketplace add badmonkeyai/agentspaces-pws   # or the clone's root directory
-claude plugin install agentspaces@agentspaces
+cargo install --locked --path harness/rust
+agentspaces status             # the first client hook/MCP call can start the resident
 ```
 
-Or wire only the hooks, in Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`):
+Choose the matching install path; the marketplace is at the repo root, not in `harness/`:
 
-```json
-{
-  "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "agentspaces hook claude-code SessionStart" }] }],
-    "SessionEnd":   [{ "hooks": [{ "type": "command", "command": "agentspaces hook claude-code SessionEnd" }] }]
-  }
-}
-```
+| Client | Setup | Full guide |
+|---|---|---|
+| Claude Code | `claude plugin marketplace add badmonkeyai/agentspaces-pws`, then `claude plugin install agentspaces@agentspaces` | [Claude Code](docs/plugins.md#claude-code) |
+| Codex CLI | `agentspaces codex install` and trust `/hooks` | [Codex CLI / desktop](docs/plugins.md#codex) |
+| Antigravity CLI | `agentspaces antigravity install` | [Antigravity](antigravity/README.md) |
+| First-party Grok CLI | Resolve imported-plugin conflicts, then `agentspaces grok install` | [Grok](grok/README.md) |
 
-For Codex, use the same file shape with `codex` in place of `claude-code`. Start a Claude Code session,
-then a Codex session in the same repository: the Codex session's first context names the Claude Code one. [docs/hooks.md](docs/hooks.md) has both
-files in full, trust prompts included.
+The three `agentspaces` installers offer `--dry-run`, `status` and `uninstall`. Start a fresh client session,
+check its enabled hooks/MCP tools and retrieve fleet context. Native fixture coverage is recorded for
+`agy` 1.5.30 and `grok` 2.0.15; the native guides list live-adoption gates still outstanding. After changing
+the binary, [restart an older resident](docs/resident.md#upgrading-the-resident).
 
 ## What it is
 
@@ -59,21 +49,20 @@ The records, for a Java peer that reads or writes harness entries:
 <dependency>
   <groupId>ai.badmonkey.agentspaces</groupId>
   <artifactId>agentspaces-harness-records</artifactId>
-  <version>0.7.0</version>
+  <version>0.8.0</version>
 </dependency>
 ```
 
 `vectors/harness-golden.json` pins every record's bytes for implementations in other languages.
-Nothing here is published yet. [docs/README.md](docs/README.md)
+Build and publication prerequisites are in [CONTRIBUTING.md](../CONTRIBUTING.md). [docs/README.md](docs/README.md)
 lists the documents.
 
 ## Where to read next
 
 - [grok/README.md](grok/README.md): first-party Grok native hooks, owned setup and model-requested fleet context; live-client acceptance pending.
 - [antigravity/README.md](antigravity/README.md): native Antigravity plugin, setup and current live-validation limits.
-
-- [docs/plugins.md](docs/plugins.md): the Claude Code and Codex plugins, the MCP tools, and attribution.
-- [docs/hooks.md](docs/hooks.md): wiring the hooks into Claude Code and Codex, and what each hook does.
+- [docs/plugins.md](docs/plugins.md): all four integrations, verification, removal, MCP tools and attribution.
+- [docs/hooks.md](docs/hooks.md): the lifecycle differences and manual hook wiring.
 - [docs/live.md](docs/live.md): sharing sessions' work while it happens, and opting out.
 - [examples/cross-harness-memory](examples/cross-harness-memory/README.md): a Codex note read in Claude Code.
 - [docs/resident.md](docs/resident.md): the resident, which group it joins, its files, settings, and API.

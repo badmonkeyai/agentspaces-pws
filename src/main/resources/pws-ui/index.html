@@ -8,13 +8,14 @@
   <link rel="icon" href="/ui/agentspaces-mark.svg" type="image/svg+xml">
   <link rel="preload" href="/ui/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/ui/pws.css">
+  <script src="/ui/theme.js"></script>
   <script type="module" src="/ui/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to the page</a>
   <header class="topbar">
     <a class="brand" href="#/">
-      <img class="mark" src="/ui/agentspaces-mark.svg" alt="" width="38" height="38">
+      <img class="mark" src="/ui/agentspaces-mark.svg" data-src-dark="/ui/agentspaces-mark-dark.svg" alt="" width="38" height="38">
       <span class="brand-text">AgentSpaces <span>Personal workspace</span></span><span class="visually-hidden">, home</span>
     </a>
     <nav aria-label="Pages">
@@ -30,6 +31,9 @@
         <li><a href="#/log">Log</a></li>
       </ul>
     </nav>
+    <button class="theme-toggle" type="button" data-theme-toggle aria-label="Theme">
+      <span data-theme-icon aria-hidden="true">&#9680;</span><span data-theme-label>System</span>
+    </button>
     <button id="signout" class="quiet" type="button" hidden>Sign out</button>
   </header>
   <main id="main" tabindex="-1">

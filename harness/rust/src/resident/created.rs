@@ -40,6 +40,18 @@ async fn infos(resident: &Resident) -> Result<Vec<agentspaces::space::TypedView<
     Ok(found)
 }
 
+/// The names of the group's created spaces (the durable store keeps them too).
+pub async fn names(resident: &Resident) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for v in infos(resident).await.unwrap_or_default() {
+        let name = &v.value().name;
+        if SpaceInfo::valid_name(name) && !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
 /// The space a tool's `space` argument names: the default when absent, else a created space that exists.
 pub async fn resolve(resident: &Resident, given: Option<&str>, default: &str) -> Result<String, Fail> {
     let Some(name) = given.map(str::trim).filter(|n| !n.is_empty()) else { return Ok(default.to_string()) };

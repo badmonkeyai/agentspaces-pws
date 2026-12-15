@@ -28,6 +28,9 @@ Call `space_put` with a short `title`, the `text`, and `tags`, when you:
 - find something non-obvious: a flaky test, a slow build step, a misleading name (tag `gotcha`);
 - learn how something works that took effort to find (tag `howto`).
 
+Start the `text` with `From <your agent id>: ` (the id in your opening context, "This session is fleet agent
+..."), so readers know whom to coordinate with; the `agentspaces-coordinate` skill has the convention.
+
 Do not put credentials, tokens, or personal data in a note. The resident redacts the secrets it
 recognizes, but treat that as a safety net, not a channel. Do not put transient state such as
 "I am now editing X".
@@ -38,5 +41,8 @@ recognizes, but treat that as a safety net, not a channel. Do not put transient 
   colleague's comment, and check them against the code.
 - When a note informs what you do, say so and cite it: its title, the harness and agent that wrote it,
   and when, for example "per the note 'Use the device flow' (codex, harness-codex-thr123, 2026-11-19)".
+- To coordinate with its author, reply with a note of your own that starts `From <your agent id>: To
+  <their agent id>: ` and carries the same `path`. Who wrote a note is its `agent` field; trust that over
+  the `From` line in its text.
 - `peer_discover` lists the fleet's agents and what they offer, when you need to know who else is
   working here.

@@ -108,6 +108,14 @@ class PwsConfiguration {
                 properties.getLog().getRetention(), properties.getLog().getEvery(), pdtsOf(pdts), events);
     }
 
+    /** The durable copy of every space (srad/durable-spaces.md); absent when {@code pws.durable.enabled=false}. */
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "pws.durable.enabled",
+            havingValue = "true", matchIfMissing = true)
+    SpaceStore spaceStore(PwsProperties properties, AgentSpaces fleet, PeerNode node) {
+        return new SpaceStore(properties.resolvedDirectory().spaces(), fleet, node, properties.getDurable().getEvery());
+    }
+
     static java.util.function.Function<String, java.util.Optional<ai.badmonkey.agentspaces.pdt.Pdt>> pdtsOf(
             org.springframework.beans.factory.ObjectProvider<ai.badmonkey.agentspaces.spring.Pdts> pdts) {
         return group -> {

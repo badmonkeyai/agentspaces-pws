@@ -28,6 +28,7 @@ import ai.badmonkey.agentspaces.harness.records.Result;
 import ai.badmonkey.agentspaces.harness.records.SpaceInfo;
 import ai.badmonkey.agentspaces.harness.records.Task;
 import ai.badmonkey.agentspaces.space.replicated.ReplicatedSpace;
+import ai.badmonkey.agentspaces.space.replicated.TakeClaim;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -121,15 +122,9 @@ final class ActivityView {
                 row.put("purpose", info.purpose());
             }
             row.put("entries", all.size());
-            int claimed = 0;
-            if (space instanceof ReplicatedSpace replicated) {
-                for (Space.Entry<Object> e : all) {
-                    if (claim(replicated, e, now).isPresent()) {
-                        claimed++;
-                    }
-                }
-            }
-            row.put("claimed", claimed);
+            // What a live claim holds, which readAll leaves out.
+            row.put("claimed", space instanceof ReplicatedSpace replicated
+                    ? replicated.claimedEntries(Template.of(Object.class), SCAN).size() : 0);
             if (!all.isEmpty()) {
                 row.put("latest", at(all.get(0)));
             }
@@ -200,7 +195,18 @@ final class ActivityView {
         for (Space.Entry<Progress> e : space.readAllEntries(Template.of(Progress.class), SCAN)) {
             progress.merge(e.value().task(), e, (a, b) -> a.issued().compareTo(b.issued()) >= 0 ? a : b);
         }
+        // The open tasks, then the ones a live claim holds, which readAll leaves out: each with its claim.
+        List<Map.Entry<Space.Entry<Task>, Optional<TakeClaim>>> all = new ArrayList<>();
         for (Space.Entry<Task> e : space.readAllEntries(Template.of(Task.class), SCAN)) {
+            all.add(Map.entry(e, Optional.empty()));
+        }
+        if (space instanceof ReplicatedSpace replicated) {
+            for (ReplicatedSpace.ClaimedEntry<Task> c : replicated.claimedEntries(Template.of(Task.class), SCAN)) {
+                all.add(Map.entry(c.entry(), Optional.of(c.claim())));
+            }
+        }
+        for (Map.Entry<Space.Entry<Task>, Optional<TakeClaim>> held : all) {
+            Space.Entry<Task> e = held.getKey();
             Task t = e.value();
             ObjectNode row = out.addObject();
             row.put("space", name);
@@ -213,10 +219,10 @@ final class ActivityView {
             if (asked != null) {
                 row.put("requestedBy", asked);
             }
-            Optional<String> holder = space instanceof ReplicatedSpace replicated
-                    ? claim(replicated, e, now) : Optional.empty();
+            Optional<String> holder = held.getValue().map(c -> String.valueOf(c.holder()));
             row.put("status", holder.isPresent() ? "claimed" : "open");
             holder.ifPresent(h -> row.put("claimedBy", local(h)));
+            held.getValue().ifPresent(c -> row.put("claimExpires", Instant.ofEpochMilli(c.expiresAtMillis()).toString()));
             Space.Entry<Progress> p = progress.get(e.entryId().toString());
             if (p != null && holder.isPresent()) {
                 row.put("status", "progress");
@@ -296,11 +302,6 @@ final class ActivityView {
             row.put("at", Instant.ofEpochMilli(a.at()).toString());
         }
         return out;
-    }
-
-    /** The live claim on an entry: its holder, while it lasts. */
-    private static Optional<String> claim(ReplicatedSpace space, Space.Entry<?> entry, long now) {
-        return space.currentClaim(entry.entryId()).filter(c -> c.expiresAtMillis() > now).map(c -> String.valueOf(c.holder()));
     }
 
     /** A value's one line: the first of its title, name, summary, resource, text, status, kind, key; else its type. */

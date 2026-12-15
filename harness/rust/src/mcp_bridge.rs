@@ -56,6 +56,14 @@ pub fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.get(at + 1).map(String::as_str)
 }
 
+/// The bridge's directory as its project, unless it is a plugin's own folder (its manifest and MCP configuration
+/// beside each other): Antigravity starts MCP servers there (observed, agy 1.5.30), and taking it for the project
+/// would attribute every call to no session.
+fn project_dir(dir: &std::path::Path) -> Option<String> {
+    let plugin = dir.join("plugin.json").is_file() && dir.join("mcp_config.json").is_file();
+    (!plugin).then(|| dir.to_string_lossy().into_owned())
+}
+
 /// The bridge's options from its arguments and environment.
 pub fn bridge_options(args: &[String], env: &Env) -> BridgeOptions {
     let project = flag(args, "--project")
@@ -64,8 +72,8 @@ pub fn bridge_options(args: &[String], env: &Env) -> BridgeOptions {
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         // A harness launches its MCP server in the project's directory (Claude Code passes no
-        // CLAUDE_PROJECT_DIR to it).
-        .or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
+        // CLAUDE_PROJECT_DIR to it); Antigravity launches it in the plugin's own folder, which is no project.
+        .or_else(|| std::env::current_dir().ok().and_then(|d| project_dir(&d)));
     BridgeOptions {
         harness: flag(args, "--harness")
             .or_else(|| env.get("AGENTSPACES_HARNESS"))
@@ -231,6 +239,17 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_plugin_folder_is_no_project() {
+        let dir = std::env::temp_dir().join(format!("agentspaces-plugin-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(project_dir(&dir).as_deref(), Some(dir.to_string_lossy().as_ref()));
+        std::fs::write(dir.join("plugin.json"), "{}").unwrap();
+        std::fs::write(dir.join("mcp_config.json"), "{}").unwrap();
+        assert_eq!(project_dir(&dir), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -34,6 +34,7 @@ public class PwsProperties {
     private final Peer peer = new Peer();
     private final Beacon beacon = new Beacon();
     private final Log log = new Log();
+    private final Durable durable = new Durable();
     private final Console console = new Console();
     private final ExposurePorts exposure = new ExposurePorts();
 
@@ -68,6 +69,10 @@ public class PwsProperties {
 
     public Log getLog() {
         return log;
+    }
+
+    public Durable getDurable() {
+        return durable;
     }
 
     public Console getConsole() {
@@ -172,6 +177,31 @@ public class PwsProperties {
 
         public void setPort(int port) {
             this.port = port;
+        }
+    }
+
+    /**
+     * {@code pws.durable.*} (srad/durable-spaces.md section 3.2): whether the PWS keeps a copy of every space on
+     * disk, so a restart with no other member online brings them back, and how soon after a change it writes.
+     */
+    public static class Durable {
+        private boolean enabled = true;
+        private Duration every = Duration.ofSeconds(5);
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Duration getEvery() {
+            return every;
+        }
+
+        public void setEvery(Duration every) {
+            this.every = every;
         }
     }
 

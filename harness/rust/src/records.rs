@@ -398,9 +398,69 @@ impl Record for SpaceInfo {
     }
 }
 
-/// The schema names of the harness records, in the order D4 lists them, then Activity (D12) and SpaceInfo
-/// (D13).
-pub const SCHEMAS: [&str; 9] = [
+/// One version of a file's content, or something derived from it, cached in the group's `data` space (D14). A
+/// note states something about a file; a `Data` entry is the file's text itself. Lives under a lease (60 minutes by
+/// default); while a session holds the file's reservation, that session's newest copy is the current one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
+#[entry(schema = "aspace:harness/Data@1")]
+pub struct Data {
+    pub repo: Option<String>,
+    /// The file's path in the repository, or a derived entry's key.
+    pub path: String,
+    /// The SHA-256 of the content, lowercase hex, before any redaction.
+    pub sha256: String,
+    /// `source`, `edited`, or `derived`.
+    pub kind: String,
+    pub summary: String,
+    pub size: i64,
+    /// The content when it fits inline ([`MAX_TEXT`] characters); else `None` and `root` holds it.
+    pub text: Option<String>,
+    /// The content swarm root that holds the content when it does not fit inline.
+    pub root: Option<String>,
+    /// For a derived entry, the SHA-256 of what it derives from.
+    pub of: Option<String>,
+    /// Whether redaction changed the cached text.
+    pub redacted: bool,
+    pub session: String,
+}
+
+impl Data {
+    pub const SOURCE: &'static str = "source";
+    pub const EDITED: &'static str = "edited";
+    pub const DERIVED: &'static str = "derived";
+}
+
+impl Record for Data {
+    const NAME: &'static str = "Data";
+
+    fn check(&self) -> std::result::Result<(), RecordError> {
+        short(self.repo.as_deref(), "repo")?;
+        required(&self.path, "path")?;
+        short(Some(&self.path), "path")?;
+        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(RecordError(format!("sha256 must be 64 lowercase hex digits: {}", self.sha256)));
+        }
+        if ![Self::SOURCE, Self::EDITED, Self::DERIVED].contains(&self.kind.as_str()) {
+            return Err(RecordError(format!("kind must be source, edited, or derived: {}", self.kind)));
+        }
+        required(&self.summary, "summary")?;
+        short(Some(&self.summary), "summary")?;
+        if self.size < 0 {
+            return Err(RecordError(format!("size must not be negative: {}", self.size)));
+        }
+        text(self.text.as_deref(), "text")?;
+        short(self.root.as_deref(), "root")?;
+        if self.text.is_none() == self.root.is_none() {
+            return Err(RecordError("exactly one of text and root holds the content".into()));
+        }
+        short(self.of.as_deref(), "of")?;
+        required(&self.session, "session")
+    }
+}
+
+/// The schema names of the harness records, in the order D4 lists them, then Activity (D12), SpaceInfo (D13) and
+/// Data (D14).
+pub const SCHEMAS: [&str; 10] = [
     schema!("Note"),
     schema!("Task"),
     schema!("Progress"),
@@ -410,6 +470,7 @@ pub const SCHEMAS: [&str; 9] = [
     schema!("Checkpoint"),
     schema!("Activity"),
     schema!("SpaceInfo"),
+    schema!("Data"),
 ];
 
 /// A registry of every harness record, for a reader of many.
@@ -425,6 +486,7 @@ pub fn registry() -> agentspaces::entry::Registry {
         .and_then(|r| r.register::<Checkpoint>())
         .and_then(|r| r.register::<Activity>())
         .and_then(|r| r.register::<SpaceInfo>())
+        .and_then(|r| r.register::<Data>())
         .expect("the harness schema names are distinct");
     registry
 }

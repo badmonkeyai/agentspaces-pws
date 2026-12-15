@@ -1,6 +1,6 @@
 # The resident
 
-Written for: developers who run Claude Code or Codex with the `agentspaces` command, and operators.
+Written for: developers who run Claude Code, Codex, Antigravity CLI or Grok Build CLI with the `agentspaces` command, and operators.
 
 The resident is the `agentspaces` binary running as `agentspaces resident`: one fleet member per developer, holding a fleet agent for each coding session. Hooks and the MCP
 bridge reach it over a Unix socket. It needs no Java and no Node.
@@ -17,6 +17,14 @@ agentspaces status              # resident unix:/Users/you/.agentspaces/resident
 ```
 
 Only one resident runs per home. A second exits at once.
+
+## Upgrading the resident
+
+Build/install the shared command from the PWS repository root with `cargo install --locked --path harness/rust`. Replacing the executable leaves an existing resident process on its old code. If `session_context` is unknown or native context/Stop/checkpoint routes are missing, inspect `$AGENTSPACES_HOME/resident.json` and the running process.
+
+Stop that specific resident through its service manager, or with Ctrl-C if you launched it in the foreground. For a background process, send SIGTERM to the PID you verified in `resident.json`; avoid broad process-name kills. Then start `agentspaces resident` again or let a client hook/MCP call autostart it. `agentspaces status` confirms the group and registered sessions. Reopen/retry client sessions so their hooks register against the upgraded resident.
+
+This is the Rust resident, separate from the Java PWS service. A PWS restart alone does not load a new Rust binary. See [native package upgrade order](plugins.md#antigravity-cli) before replacing a binary whose receipt owns an older native package.
 
 ## Which group it joins
 
@@ -71,6 +79,11 @@ All of these live in its home, `$AGENTSPACES_HOME` (default `~/.agentspaces`):
   join credential `agentspaces join-request` was given; the resident presents it when it joins that
   group.
 - `live.json`: the live switch, after `agentspaces live on` or `off`.
+- `spaces/<group id>/<space>.state`: the durable copy of the spaces the resident holds (the harness
+  spaces, `data`, and the group's created spaces), owner-only. A restarted resident brings them back
+  before any session registers, so what its sessions wrote survives a restart even when nobody else is
+  online. A restore checks every signature again and leaves out entries whose leases ended meanwhile.
+  Written on the resident's 5 s tick when a space changed, and at a clean stop.
 
 ## Settings
 
@@ -86,7 +99,14 @@ All of these live in its home, `$AGENTSPACES_HOME` (default `~/.agentspaces`):
 | `AGENTSPACES_RESIDENT_LISTEN` | `tcp://127.0.0.1:7471` | the peer listener of a group of its own |
 | `AGENTSPACES_LIVE_DEFAULT` | `off` | the live switch before anyone sets it |
 | `AGENTSPACES_REDACT` | none | extra redaction patterns, one per line |
+| `AGENTSPACES_CACHE` | on | `0` turns the data cache (D14) off; a repository turns it off with `"cache": false` in `.agentspaces/live.json` |
+| `AGENTSPACES_CACHE_TTL` | `60` | minutes a cached copy lives (1 to 1,440); caching the same content again renews it |
+| `AGENTSPACES_CACHE_MAX` | `1048576` | the largest file or derived text cached, in bytes; larger text than 16,384 characters goes to the content swarm |
+| `AGENTSPACES_DURABLE` | on | `0` turns the durable copy of the spaces (`spaces/`) off |
 | `AGENTSPACES_AUTOSTART` | `1` | `0` stops hooks and the MCP bridge from starting a resident (they try at most every 30 s) |
+| `AGENTSPACES_CACHE` | enabled | `0` disables resident cache storage independently of live reporting |
+| `AGENTSPACES_CACHE_TTL` | `60` | default cache lifetime in minutes |
+| `AGENTSPACES_CACHE_MAX` | `1048576` | cache file/text size limit in bytes |
 | `AGENTSPACES_LOG` | `info` | the log filter, `RUST_LOG` syntax |
 
 The other settings are fixed at these defaults:
@@ -120,6 +140,10 @@ JSON over HTTP. On the socket a call needs nothing more; on loopback every call 
 | `POST /harness/v1/sessions/{id}/heartbeat` | keeps a session and its presence alive |
 | `DELETE /harness/v1/sessions/{id}` | retires a session now |
 | `GET /harness/v1/context?session=&cwd=&repo=` | the context package |
+| `POST /harness/v1/sessions/{id}/context` | native changed-context delivery; optional `force` refresh |
+| `POST /harness/v1/sessions/{id}/stop` | snapshot plus optional native completion reminder (`allowReminder`) |
+| `POST /harness/v1/sessions/{id}/checkpoint` | snapshot without inventing assistant text |
+| `POST /harness/v1/sessions/{id}/cache` | cache an eligible file as `source` or `edited`; independent cache controls apply |
 | `GET /harness/v1/status` | the peer, the group, the member count, and the sessions |
 | `POST /harness/v1/notes` | writes a note as `session`'s agent, or as `harness` (with `project`) finds; `operationId` makes it idempotent |
 | `GET /harness/v1/notes?q=&tags=&repo=&limit=` | notes ranked by meaning, with provenance |
@@ -135,6 +159,6 @@ JSON over HTTP. On the socket a call needs nothing more; on loopback every call 
 
 The Java daemon (`agentspaces-daemon`) left this repository on 2026-11-26. The resident serves the same
 API and the same MCP tools, reads the same home, and writes the same records, so the plugins and hook
-files need no change. Stop the daemon, put the binary on your `PATH` (`cargo install --path rust`), and
+files need no change. Stop the daemon, put the binary on your `PATH` (`cargo install --locked --path harness/rust` from the PWS repo root), and
 the next hook starts the resident. Its group differs: the daemon's `daemon.yml` group is not read; the
 resident joins your PWS, your fleet file, or its own group, as above.

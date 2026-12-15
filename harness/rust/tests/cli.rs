@@ -232,7 +232,13 @@ async fn an_unknown_session_registers_again_and_the_report_is_resent() {
     let seen = daemon.seen();
     let calls: Vec<String> = seen.iter().map(|s| format!("{} {}", s.method, s.path)).collect();
     let activity = "/harness/v1/sessions/6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d/activity";
-    assert_eq!(calls, [format!("POST {activity}"), "POST /harness/v1/sessions".into(), format!("POST {activity}")]);
+    // Then the data cache (D14): the file as it is before the edit, named by path; the resident reads it.
+    let cache = "/harness/v1/sessions/6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d/cache";
+    assert_eq!(calls, [format!("POST {activity}"), "POST /harness/v1/sessions".into(), format!("POST {activity}"),
+                       format!("POST {cache}")]);
+    assert_eq!(seen[3].body["kind"], "source");
+    assert!(seen[3].body["path"].as_str().is_some_and(|p| p.ends_with("Upload.java")), "{}", seen[3].body);
+    assert!(seen[3].body.get("text").is_none(), "the hook names the file; it sends no content");
     assert_eq!(seen[1].body["source"], "resume");
     assert!(seen[1].body.get("context").is_none(), "a re-registration asks for no context");
     assert_eq!(seen[0].body["kind"], "edit");

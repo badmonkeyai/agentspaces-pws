@@ -405,7 +405,7 @@ const pages = {
     });
     const pages = Math.max(1, Math.ceil(e.total / e.pageSize));
     out.push(h("h2", {}, name + ": " + e.total + " available " + (e.total === 1 ? "entry" : "entries")),
-      h("p", { class: "muted" }, "Newest first. An entry another member holds a claim on appears again if the claim lapses."),
+      h("p", { class: "muted" }, "Newest first. An entry a member holds a claim on shows who holds it and until when; it is available again if the claim lapses."),
       table([["Entry"], ["State"], ["Written"]], rows),
       pages > 1 ? h("div", { class: "row" },
         page > 0 ? h("a", { href: link("/spaces", { group: key, space: name, page: page - 1 }) }, "Newer") : null,

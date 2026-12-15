@@ -45,6 +45,19 @@ pub fn settings_from(env: &Env) -> Result<Settings, String> {
     if let Some(live) = env.non_blank("AGENTSPACES_LIVE_DEFAULT") {
         settings.live_enabled = matches!(live.to_lowercase().as_str(), "on" | "true" | "1");
     }
+    if let Some(cache) = env.non_blank("AGENTSPACES_CACHE") {
+        settings.cache_enabled = !matches!(cache.to_lowercase().as_str(), "0" | "off" | "false");
+    }
+    if let Some(minutes) = env.non_blank("AGENTSPACES_CACHE_TTL") {
+        let m: u64 = minutes.parse().map_err(|_| format!("AGENTSPACES_CACHE_TTL is minutes, not {minutes}"))?;
+        settings.cache_ttl = Duration::from_secs(m.clamp(1, 24 * 60) * 60);
+    }
+    if let Some(durable) = env.non_blank("AGENTSPACES_DURABLE") {
+        settings.durable = !matches!(durable.to_lowercase().as_str(), "0" | "off" | "false");
+    }
+    if let Some(max) = env.non_blank("AGENTSPACES_CACHE_MAX") {
+        settings.cache_max = max.parse().map_err(|_| format!("AGENTSPACES_CACHE_MAX is bytes, not {max}"))?;
+    }
     if let Some(patterns) = env.non_blank("AGENTSPACES_REDACT") {
         settings.redact_patterns = patterns.split('\n').map(str::to_string).collect();
     }
@@ -118,6 +131,12 @@ async fn serve(env: &Env) -> Result<(), String> {
                    through = %joined.source.describe(), "joined");
     let resident = Arc::new(Resident::new(joined.fleet.clone(), joined.group_name.clone(), joined.source.clone(),
                                           settings.clone())?);
+    // Before any session registers: what the resident held when it last stopped (DS-06).
+    let restored = resident.restore_spaces().await;
+    resident.hold_spaces().await;
+    if restored > 0 {
+        tracing::info!(spaces = restored, "spaces restored from their durable copies");
+    }
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let address = home.join(ADDRESS_FILE);
     let _cleanup = Cleanup(vec![socket.clone(), address.clone()]);
@@ -178,6 +197,7 @@ async fn serve(env: &Env) -> Result<(), String> {
     resident.close().await;
     let _ = ticker.await;
     let _ = watch.await;
+    resident.flush_spaces().await;
     #[cfg(unix)]
     let _ = unix.await;
     if let Some(tcp) = tcp {
@@ -306,8 +326,11 @@ async fn watch_pws(resident: Arc<Resident>, env: Env, keystore: String, period: 
         }
         match joined {
             Ok(joined) => {
+                resident.flush_spaces().await; // the old group's copies, current
                 let old = resident.move_to(joined).await;
                 let _ = old.close().await;
+                resident.restore_spaces().await;
+                resident.hold_spaces().await;
                 if let Err(e) = write_address(&address, &resident, &socket, url.as_deref()) {
                     tracing::warn!(error = %e, "resident.json not rewritten");
                 }

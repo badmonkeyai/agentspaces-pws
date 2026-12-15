@@ -28,6 +28,7 @@ pub async fn hook(name: &str, input: &Value, client: &HarnessClient, env: &Env) 
         answer = client.report_activity(&event.session, &report).await;
     }
     if !answer.is_ok() { return native::quiet(name).into(); }
+    crate::hooks::cache::cache(client, &event.session, env, &crate::hooks::cache::targets("antigravity", name, input)).await;
     let base = format!("/harness/v1/sessions/{}", segment(&event.session));
     match name {
         "SessionStart" | "PreInvocation" => {

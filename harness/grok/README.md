@@ -34,7 +34,9 @@ After writing, setup requires effective discovery of every hook, rule, skill and
 ```toml
 [plugins]
 disabled = ["agentspaces"]
-``` Claude/Codex installations and compatibility settings are never rewritten. Discovery does not prove connectivity or tool permission: run `grok mcp doctor agentspaces --json` and inspect `/mcps` separately. A custom `GROK_HOME` must agree with native discovery.
+```
+
+Merge `agentspaces` into any existing disabled list without replacing its other entries. The installer leaves Claude/Codex installations and compatibility settings unchanged. Discovery does not prove connectivity or tool permission: run `grok mcp doctor agentspaces --json` and inspect `/mcps` separately. A custom `GROK_HOME` must agree with native discovery.
 
 ```sh
 agentspaces grok uninstall --dry-run
@@ -42,6 +44,8 @@ agentspaces grok uninstall
 ```
 
 Uninstall removes unchanged owned content only, preserving unrelated text and backups. Modified owned content and its receipt are retained with diagnostics. User profile installation is explicit; building/testing does not install it.
+
+For a package-content upgrade, uninstall with the old `agentspaces` binary before replacing it, then install with the new one. A receipt/digest mismatch is retained for inspection. See [resident upgrades](../docs/resident.md#upgrading-the-resident) if the running resident lacks the new context routes.
 
 ## Native behavior
 
@@ -59,7 +63,11 @@ Known direct tools are `search_replace` (Grok's edit tool), `write`, `edit`, the
 
 `SessionStart` and `UserPromptSubmit` output does not reach the model, so the native rule asks the model to call `agentspaces__session_context` at substantive task start and after resume/compaction, then use the existing task/note/reservation/artifact/review workflow. The shared tool returns bounded context, checkpoints and advisory completion information for its caller. It accepts no session override and does not acknowledge inbox results/verdicts. Explicit `task_inbox` remains the delivery acknowledgement.
 
-MCP attribution requires an unambiguous registered process ancestry match for Grok. Shared or unknown process identity uses a clearly labelled bridge-scoped session; the newest conversation is never substituted. Completion remains advisory. Prompt/final text is captured only when supplied, and private transcript files are never read. `AGENTSPACES_LIVE=0` suppresses captured work bodies while lifecycle/compaction continue; normal resident sharing switches also apply.
+MCP attribution requires an unambiguous registered process ancestry match for Grok. Shared or unknown process identity uses a clearly labelled bridge-scoped session; the newest conversation is never substituted. On the checked Grok CLI, the native Stop reminder can request another turn; it does not establish that the model has completed the coordination workflow. Prompt/final text is captured only when supplied, and private transcript files are never read. `AGENTSPACES_LIVE=0` suppresses live prompt/final/edit reports while lifecycle/compaction continue. The separate file cache can still store file text; use `AGENTSPACES_CACHE=0` on hooks or `"cache": false` in the repo configuration as described in [sharing controls](../docs/live.md#the-file-cache).
+
+## Verification and troubleshooting
+
+Use `agentspaces grok status` for owned files and effective discovery, `grok inspect --json` for origins, and `grok mcp doctor agentspaces --json` for connection diagnosis. Check enabled skills/hooks/tools in `/skills`, `/hooks` and `/mcps`. Missing `session_context` on an otherwise connected server usually means an older resident is still running. Installation, discovery, tool permission and voluntary model use are separate checks; see the [common troubleshooting table](../docs/plugins.md#troubleshooting).
 
 ## Evidence and remaining acceptance
 

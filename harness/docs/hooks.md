@@ -1,25 +1,23 @@
 # Wiring the hooks
 
-Written for: developers who run Claude Code or Codex and want their sessions on an AgentSpaces fleet.
+Written for: developers wiring Claude Code, Codex, Antigravity CLI or Grok Build CLI into AgentSpaces.
 
-The `agentspaces` command reads the harness's hook payload on stdin and prints what the harness
-expects:
+Use the [four-harness installation guide](plugins.md) for normal setup. The examples below are manual alternatives to plugin/setup activation; do not enable both copies. `agentspaces hook <harness> <event>` reads a native JSON payload on stdin and returns that client's response shape.
 
-- `SessionStart` registers the session with the resident, which makes a fleet agent for it, and prints
-  the context package as `hookSpecificOutput.additionalContext`.
-- `UserPromptSubmit`, `PreToolUse` (edit tools), `PostToolUse` (plan tools), and `Stop` keep the session
-  alive and, with [live working state](live.md) on, share its prompts, edit notes, plans, and turns.
-  `UserPromptSubmit` injects what other sessions did since the last prompt, and `PreToolUse` warns
-  before an edit to a file another session is editing.
-- `SessionEnd` retires the session's agent at once. Without it, the agent retires after `session.ttl`
-  (24 hours) with no hook.
+## Lifecycle and output differences
 
-Every other event prints nothing, so wiring more events early is harmless. The plugins of
-[plugins.md](plugins.md) wire all of these.
+| Client | Context delivery | End / compaction | Completion |
+|---|---|---|---|
+| Claude Code | Opening/per-prompt/pre-edit `additionalContext` | SessionEnd retires; PreCompact snapshots | Stop block after unreported edits or unresolved changes review |
+| Codex | Opening/per-prompt/pre-edit context | SessionEnd retires; PreCompact snapshots | Stop block becomes a continuation prompt |
+| Antigravity | `injectSteps` on start/invocation; pre-edit reason | No native SessionEnd/PreCompact; presence expires, Stop snapshots | Native continue only for normal idle completion, never cancellation/error or an active continuation |
+| Grok 2.0.15 | Pre-edit `additionalContext`; rule requests MCP `session_context` for start/resume | SessionEnd retires; PreCompact snapshots | Native Stop block; failure/cancel snapshots only, shutdown Stop ignored |
 
-Every hook and every MCP call renews the session's presence. A session idle for
+Grok SessionStart/UserPromptSubmit stdout is not model context. Antigravity's six events and Grok's twelve events have their own payload keys and handlers; substituting `claude-code` command strings mislabels sessions. See [Antigravity](../antigravity/README.md) and [Grok](../grok/README.md) for shipped native configuration and fixture evidence.
+
+Handled session activity and MCP calls that resolve a caller renew its presence. A session idle for
 `agentspaces.harness.presence.lease` (5 minutes) drops out of other sessions' context until its next
-prompt; its agent stays registered until `SessionEnd` or `session.ttl`.
+activity; its agent stays registered until SessionEnd, where supported, or `session.ttl` (24 hours).
 
 ## Claude Code
 
@@ -32,8 +30,9 @@ prompt; its agent stays registered until `SessionEnd` or `session.ttl`.
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "agentspaces hook claude-code UserPromptSubmit" }] }],
     "PreToolUse":  [{ "matcher": "Edit|Write|MultiEdit|NotebookEdit",
                       "hooks": [{ "type": "command", "command": "agentspaces hook claude-code PreToolUse" }] }],
-    "PostToolUse": [{ "matcher": "ExitPlanMode|TodoWrite",
+    "PostToolUse": [{ "matcher": "ExitPlanMode|TodoWrite|Read|Edit|Write|MultiEdit|NotebookEdit",
                       "hooks": [{ "type": "command", "command": "agentspaces hook claude-code PostToolUse" }] }],
+    "PreCompact":       [{ "hooks": [{ "type": "command", "command": "agentspaces hook claude-code PreCompact" }] }],
     "Stop":             [{ "hooks": [{ "type": "command", "command": "agentspaces hook claude-code Stop" }] }],
     "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "agentspaces hook claude-code SessionEnd" }] }]
   }
@@ -51,14 +50,14 @@ merged with your own; see [plugins.md](plugins.md). A repository can carry them 
 instead, which Codex loads once the project is trusted. Either way, Codex asks you to review and trust each
 new or changed hook (`/hooks`) before it runs it.
 
-The hooks, as `plugins/codex/hooks/hooks.json` ships them:
+The hooks, as `harness/plugins/codex/hooks/hooks.json` ships them (path from the PWS repo root):
 
 | Event | Matcher | What it does |
 |---|---|---|
 | `SessionStart` | `startup\|resume\|clear\|compact` | registers the session; the opening context, with the session's checkpoint after a compaction |
 | `UserPromptSubmit` | | the prompt as live activity; the per-prompt AgentSpaces block |
 | `PreToolUse` | `apply_patch` | reserves the files the patch touches; their notes and any reservation elsewhere |
-| `PostToolUse` | `update_plan` | the plan as live activity |
+| `PostToolUse` | `update_plan\|apply_patch` | the plan as live activity; supported edited files offered to the cache |
 | `PreCompact` | | the session's checkpoint |
 | `Stop` | | the turn and the checkpoint; holds the session back once to leave a note, and once per `changes` verdict on its work until it requests a review of the fix (prints `{}` otherwise) |
 | `SessionEnd` | | retires the session's agent (timeout 3 s, the most Codex allows for this event) |
@@ -69,7 +68,7 @@ them through `hooks.json`.
 ## What a hook does when something is wrong
 
 A hook never fails its harness. With no resident, no token, a refused call, or a malformed payload, it
-prints nothing and exits 0. The whole run is bounded by `AGENTSPACES_HOOK_BUDGET_MS` (2,000 ms by
+returns the native quiet response and exits 0. Most events return empty output; Antigravity returns native JSON, and Codex Stop returns `{}`. Unknown events return empty output. The whole run is bounded by `AGENTSPACES_HOOK_BUDGET_MS` (2,000 ms by
 default). Set `AGENTSPACES_DEBUG=1` to see why a hook printed nothing.
 
 ## Environment
@@ -83,4 +82,6 @@ default). Set `AGENTSPACES_DEBUG=1` to see why a hook printed nothing.
 | `AGENTSPACES_CAPABILITIES` | none | what the session offers, comma-separated: `review,implement` |
 | `AGENTSPACES_REPO` | resolved by the resident from `cwd` | the repository, when the resident cannot see `cwd` |
 | `AGENTSPACES_HOOK_BUDGET_MS` | `2000` | the most a hook run may take |
-| `AGENTSPACES_LIVE` | shares when the resident's switch is on | `0` keeps this session's work to itself; hooks send heartbeats only |
+| `AGENTSPACES_LIVE` | shares when the resident's switch is on | `0` suppresses live work reports; lifecycle/checkpoints continue; separate cache/MCP writes remain possible |
+| `AGENTSPACES_CACHE` | enabled | `0` skips automatic hook cache requests; resident/repo controls in [live.md](live.md#the-file-cache) govern cache storage |
+| `AGENTSPACES_STOP_NOTE` | enabled | `0` disables the native completion reminder where the adapter supports it |

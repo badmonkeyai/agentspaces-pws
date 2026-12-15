@@ -78,8 +78,9 @@ fn hooks_and_mcp_call_this_binary_for_their_own_harness() {
     let events: BTreeSet<&str> =
         ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact", "SessionEnd"].into();
     for (plugin, mcp_file, pre, post) in [
-        ("claude-code", ".mcp.json", "Edit|Write|MultiEdit|NotebookEdit", "ExitPlanMode|TodoWrite"),
-        ("codex", "mcp.json", "apply_patch", "update_plan"),
+        // PostToolUse sees plans, and (for the data cache, D14) reads and finished edits.
+        ("claude-code", ".mcp.json", "Edit|Write|MultiEdit|NotebookEdit", "ExitPlanMode|TodoWrite|Read|Edit|Write|MultiEdit|NotebookEdit"),
+        ("codex", "mcp.json", "apply_patch", "update_plan|apply_patch"),
     ] {
         let hooks = load(root().join(format!("plugins/{plugin}/hooks/hooks.json")))["hooks"].clone();
         let hooks = hooks.as_object().unwrap();

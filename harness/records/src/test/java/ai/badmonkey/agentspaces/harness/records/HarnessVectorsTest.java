@@ -91,6 +91,14 @@ class HarnessVectorsTest {
         samples.add(Map.entry("spaceinfo_full", new SpaceInfo("team-upload-retry", "The upload retry work. " + UNICODE,
                 "git@github.com:acme/app.git", List.of(SpaceInfo.TASKS, SpaceInfo.NOTES))));
         samples.add(Map.entry("spaceinfo_min", new SpaceInfo("team-x", "p", null, List.of())));
+        samples.add(Map.entry("data_inline", new Data("git@github.com:acme/app.git", "src/upload.py",
+                "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", Data.EDITED,
+                "edited src/upload.py, 3 lines", 25, "def upload():\n    " + UNICODE + "\n", null, null, false,
+                "6f1c2a9e-0b3d-4c55-9a77-1e2f3a4b5c6d")));
+        samples.add(Map.entry("data_swarm", new Data(null, "parse:src/upload.py",
+                "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", Data.DERIVED,
+                "the call graph of src/upload.py", 120_000, null, "bafkreifjjygv5f6o6rzv67d6oe5nonrdfcscx3m5x5bvv6qomyy5pfgl6m",
+                "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", true, "thr_123")));
         return samples;
     }
 

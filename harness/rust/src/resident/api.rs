@@ -274,6 +274,15 @@ async fn sessions(resident: &Resident, method: &Method, parts: &[String], body: 
         expect(method, Method::POST, parts, 3)?;
         return activity(resident, &id, body).await;
     }
+    // The data cache (D14): a hook names a file the session read or edited; the resident reads and caches it.
+    if parts.len() == 3 && parts[2] == "cache" {
+        expect(method, Method::POST, parts, 3)?;
+        let body = body_object(body)?;
+        let session = resident.heartbeat(&id).await.ok_or_else(|| Fail::not_found(format!("no such session: {id}")))?;
+        let path = text(&body, "path")?.ok_or_else(|| Fail::bad("path is required"))?;
+        let kind = text(&body, "kind")?.unwrap_or_else(|| crate::records::Data::SOURCE.into());
+        return Ok((200, super::cache::cache_file(resident, &session, &path, &kind, true).await?));
+    }
     if parts.len() == 3 && parts[2] == "heartbeat" {
         expect(method, Method::POST, parts, 3)?;
         let beat = resident.heartbeat(&id).await.ok_or_else(|| Fail::not_found(format!("no such session: {id}")))?;
@@ -412,7 +421,8 @@ async fn activity(resident: &Resident, session_id: &str, body: &[u8]) -> Result<
         let mut lines = Vec::new();
         for path in edited.iter().take(5) {
             if let Some(held) = super::coord::auto_reserve(resident, &session, path).await {
-                lines.push(format!("- reserved elsewhere: {held}. Coordinate before changing it (live_sessions, or a note)."));
+                lines.push(format!("- reserved elsewhere: {held}. Coordinate before changing it (live_sessions, or a note). \
+The holder's copy in the data space is the current one: cache_get {path}."));
             }
             let notes = super::coord::file_notes(resident, &session, path, 3).await;
             if !notes.is_empty() {

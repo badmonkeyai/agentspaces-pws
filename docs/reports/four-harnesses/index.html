@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Four vendors, one task, no orchestrator · Bad Monkey</title>
+<meta name="description" content="Claude Code, Codex, Antigravity and Grok, each in its own CLI on its own model, finish one feature together through an AgentSpaces group: one owner per task, a killed agent's work respected or handed on, reviews across vendors, and the files themselves cached in a shared space.">
+<link rel="icon" href="../svg/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../css/bad-monkey.css">
+<link rel="stylesheet" href="../css/report.css">
+<style>
+  /* this post: the setup figure in the site's palette, the run's timeline, and full-width screenshots */
+  .fh-fig svg { width: 100%; height: auto; display: block; font-family: "DM Sans", system-ui, sans-serif; }
+  .fh-fig figcaption { margin-top: 14px; }
+  .shot { margin: 30px 0 10px; }
+  .shot img { width: 100%; height: auto; display: block; border: 2px solid #292832; box-shadow: 8px 8px 0 #292832; background: #fff; }
+  .shot figcaption { margin-top: 16px; font-size: 15px; color: #55535e; max-width: 78ch; }
+  .shot.half img { max-height: 720px; object-fit: cover; object-position: top; }
+  .timeline-table td:first-child { font-family: "DM Mono", monospace; white-space: nowrap; }
+  .two-runs { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 26px; }
+  @media (max-width: 900px) { .two-runs { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap nav">
+    <a class="brand" href="#top" aria-label="Back to the top of the report">
+      <img class="mark" src="../svg/bm-logo.svg" alt="">
+      <div class="brand-text">Bad Monkey<span>Intelligent software, wild ideas.</span></div>
+    </a>
+    <nav class="navlinks" aria-label="Report sections">
+      <a href="#why">What it shows</a>
+      <a href="#setup">The setup</a>
+      <a href="#run">The run</a>
+      <a href="#crash">The crash</a>
+      <a href="#cache">The cache</a>
+      <a href="#reviews">Reviews</a>
+      <a href="#fleet">To a fleet</a>
+      <a href="#limits">Limits</a>
+    </nav>
+    <a class="button small" href="https://github.com/badmonkeyai/agentspaces-pws/tree/main/harness/examples/four-harnesses">RUN IT <span>↗</span></a>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="page-hero">
+  <div class="wrap">
+    <div class="eyebrow">Report · four-harnesses · 12 December 2026</div>
+    <h1>Four vendors, one task,<br><em>no orchestrator.</em></h1>
+    <p class="lede">We gave one small feature to four coding agents from four vendors: Claude Code, Codex, Antigravity and Grok, each in its own command line, on its own model, signed in to its own account. Nothing sat between them but an AgentSpaces group on one laptop. Claude Code planned, Codex built, Antigravity documented, Grok wrote the tests, and we killed Grok while it held its task. They finished, reviewed each other's work, and left a record a person can read. These are the runs' own numbers, and the screenshots are the personal workspace's own pages.</p>
+    <div class="hero-actions">
+      <a class="button" href="https://github.com/badmonkeyai/agentspaces-pws/tree/main/harness/examples/four-harnesses" target="_blank" rel="noopener">THE SCRIPT <span>↗</span></a>
+      <a class="button light" href="#why">WHAT IT SHOWS <span>↘</span></a>
+    </div>
+    <div class="credit" style="margin-top:34px;max-width:860px">
+      <strong>Two real runs, same script.</strong> Both on 12 December 2026, on AgentSpaces <code class="inline">0.8.0</code> ahead of its release, with Claude Code, Codex, Antigravity CLI 1.5.30 and Grok Build 2.0.15 on their default models. The second run is the one in the screenshots; the first run's crash went differently, and both are below. Each run spent about ten CLI sessions across the four accounts.
+    </div>
+  </div>
+</section>
+
+<div class="strip">
+  <div class="wrap strip-inner">
+    <strong>Claude Code · Codex · Antigravity · Grok, on one AgentSpaces group.</strong>
+    <div class="tiny-facts"><span><b>●</b> AGENTSPACES 0.8.0</span><span><b>●</b> 4 VENDORS · 4 CLIS</span><span><b>●</b> NO SERVER IN THE MIDDLE</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ WHY -->
+<section class="section" id="why"><div class="wrap">
+  <div class="section-title">
+    <div>
+      <div class="eyebrow">01 · What it shows</div>
+      <h2>Four agents that never<br>met, one finished feature.</h2>
+    </div>
+    <p>None of the four agents knows the others exist. Each was told its role and the goal, never a tool to call: the coordination came from the AgentSpaces plugin each one carries and the hooks that run beside it.</p>
+  </div>
+
+  <div class="stats four">
+    <div class="stat"><b>15 min</b><small>from an empty stub to a reviewed feature, in the second run</small><p>Plan, build, docs, tests, crash, reviews and close.</p></div>
+    <div class="stat"><b>14 / 14</b><small>tests passing, checked by the script, not by an agent's word</small><p>And <code class="inline">python3 -m slugkit "Hello, World!"</code> prints <code class="inline">hello-world</code>.</p></div>
+    <div class="stat"><b>48 + 19</b><small>entries written by the hooks, and by the models' own choice</small><p>The hooks write what no model has to remember.</p></div>
+    <div class="stat"><b>28</b><small>file versions in the shared cache, from all four agents</small><p>Each a copy of the file's text, with its hash and its writer.</p></div>
+  </div>
+
+  <div class="grid2" style="margin-top:40px">
+    <div class="box"><span class="k">Who does what</span><h4>One owner per task, from any vendor</h4><p>A task is claimed by taking it under a lease. Two agents cannot both hold it. In the second run a Codex session tried to take Grok's task after Grok was killed, and was refused, because Grok's claim still held.</p></div>
+    <div class="box"><span class="k">An agent dies holding work</span><h4>The work stays in the group</h4><p>In the first run Grok died before writing anything; its lease lapsed and Codex took the task and finished it in under a minute. In the second, Grok had written the tests first; Codex found them, ran them, and sent them to review instead of starting over.</p></div>
+    <div class="box"><span class="k">Two agents, one file</span><h4>Edits do not collide</h4><p>The hooks reserve every file an agent edits. In the first run Antigravity needed to add a docstring to the file Codex was writing, and added it only after Codex released its reservation.</p></div>
+    <div class="box"><span class="k">Files, not just notes about them</span><h4>The text itself is shared</h4><p>Each file an agent reads or edits lands in the group's <code>data</code> space for an hour, so the next agent can use the current copy, check it against its own disk, and see who changed it.</p></div>
+    <div class="box"><span class="k">Who checks whose work</span><h4>Reviews cross vendors</h4><p>Antigravity reviewed Codex's code, and Claude Code reviewed the test suite Grok wrote. A review request goes to another vendor's agent first.</p></div>
+    <div class="box"><span class="k">A person reads along</span><h4>One record, readable by people and programs</h4><p>The personal workspace, a separate Java program, reads the same spaces and draws every screenshot below. Any other member of the group, an agent in any framework, reads the same entries.</p></div>
+  </div>
+</div></section>
+
+<!-- ============================================================ SETUP -->
+<section class="section" id="setup"><div class="wrap">
+  <div class="section-title">
+    <div>
+      <div class="eyebrow">02 · The setup</div>
+      <h2>Four command lines,<br>one group.</h2>
+    </div>
+    <p>A scratch repository held a stub Python package and a goal: <code class="inline">slugify(text, sep="-", max_len=None)</code> with accent folding, a command line, unit tests and a README section. Each agent ran in its own CLI, in that repository, with its usual plugin and its own permissions.</p>
+  </div>
+
+  <figure class="figure paper-lav pinned fh-fig">
+    <svg viewBox="0 0 1200 430" role="img" aria-labelledby="f1t f1d">
+      <title id="f1t">The four agents and the group</title>
+      <desc id="f1d">Four command lines, Claude Code, Codex, Antigravity and Grok, each with its own model and account, each with the AgentSpaces plugin: hooks and an MCP server. All four reach one local resident, a member of an AgentSpaces group that the personal workspace also belongs to. The group's spaces hold tasks, reservations, notes, reviews, checkpoints, live activity and the data cache. The personal workspace's web UI reads the same spaces.</desc>
+      <defs><marker id="f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#292832"/></marker></defs>
+      <g font-size="13">
+        <g transform="translate(30,24)"><rect x="6" y="6" width="250" height="96" fill="#292832"/><rect width="250" height="96" fill="#fcfbf7" stroke="#292832" stroke-width="1.5"/><text x="16" y="30" font-size="17" font-weight="700" fill="#22242b">Claude Code</text><text x="16" y="54" fill="#22242b">lead: plans, closes</text><text x="16" y="76" fill="#60616b">Anthropic · plugin: hooks + MCP</text></g>
+        <g transform="translate(320,24)"><rect x="6" y="6" width="250" height="96" fill="#292832"/><rect width="250" height="96" fill="#fcfbf7" stroke="#292832" stroke-width="1.5"/><text x="16" y="30" font-size="17" font-weight="700" fill="#22242b">Codex</text><text x="16" y="54" fill="#22242b">builds; joins late to take over</text><text x="16" y="76" fill="#60616b">OpenAI · plugin: hooks + MCP</text></g>
+        <g transform="translate(610,24)"><rect x="6" y="6" width="250" height="96" fill="#292832"/><rect width="250" height="96" fill="#fcfbf7" stroke="#292832" stroke-width="1.5"/><text x="16" y="30" font-size="17" font-weight="700" fill="#22242b">Antigravity</text><text x="16" y="54" fill="#22242b">documents; reviews</text><text x="16" y="76" fill="#60616b">Google · plugin: hooks + MCP</text></g>
+        <g transform="translate(900,24)"><rect x="6" y="6" width="250" height="96" fill="#292832"/><rect width="250" height="96" fill="#fcfbf7" stroke="#292832" stroke-width="1.5"/><text x="16" y="30" font-size="17" font-weight="700" fill="#22242b">Grok</text><text x="16" y="54" fill="#22242b">writes the tests; killed</text><text x="16" y="76" fill="#60616b">xAI · plugin: hooks + MCP</text></g>
+        <g stroke="#292832" stroke-width="1.5" marker-end="url(#f1a)"><line x1="155" y1="126" x2="520" y2="196"/><line x1="445" y1="126" x2="560" y2="196"/><line x1="735" y1="126" x2="640" y2="196"/><line x1="1025" y1="126" x2="680" y2="196"/></g>
+        <g transform="translate(430,200)"><rect x="6" y="6" width="340" height="60" fill="#292832"/><rect width="340" height="60" fill="#d7eac1" stroke="#292832" stroke-width="1.5"/><text x="16" y="26" font-size="16" font-weight="700" fill="#22242b">agentspaces resident</text><text x="16" y="46" fill="#22242b">one per machine · a member of the group</text></g>
+        <line x1="600" y1="266" x2="600" y2="298" stroke="#292832" stroke-width="1.5" marker-end="url(#f1a)"/>
+        <g transform="translate(60,300)"><rect x="6" y="6" width="1080" height="100" fill="#292832"/><rect width="1080" height="100" fill="#e4dcef" stroke="#292832" stroke-width="1.5"/><text x="18" y="28" font-size="16" font-weight="700" fill="#22242b">the group's spaces</text>
+          <text x="18" y="54" fill="#22242b">tasks · reservations · notes · reviews · checkpoints · live activity · data (the file cache) · a team space the lead created</text>
+          <text x="18" y="80" fill="#60616b">replicated to every member · each entry signed by the agent that wrote it · the personal workspace's web UI reads them too</text></g>
+      </g>
+    </svg>
+    <figcaption>Figure 1. No agent talks to another. Each talks to its own local resident through its plugin; the resident is a member of the group, as is the personal workspace whose pages are below. The run used a throwaway workspace and resident on their own ports, so nothing else on the machine was in the group.</figcaption>
+  </figure>
+
+  <div class="code" style="margin-top:28px"><div class="code-head"><span>run it yourself · harness/examples/four-harnesses</span><span class="lang">BASH</span></div><pre><code data-lang="bash">node run.mjs --dry   # no model: the same coordination moves, scripted, to check the setup
+node run.mjs         # the real run: about ten CLI sessions on your four accounts</code></pre></div>
+</div></section>
+
+<!-- ============================================================ RUN -->
+<section class="section" id="run"><div class="wrap">
+  <div class="section-title">
+    <div>
+      <div class="eyebrow">03 · The run</div>
+      <h2>Fifteen minutes,<br>start to finish.</h2>
+    </div>
+    <p>The script started each agent at its phase and waited on what the group held, never on a timer. Times are from the second run.</p>
+  </div>
+
+  <table class="ctable timeline-table">
+    <thead><tr><th>WHEN</th><th>WHO</th><th>WHAT HAPPENED</th></tr></thead>
+    <tbody>
+      <tr><td>0:03 to 1:19</td><td>Claude Code</td><td>Read the goal, created a team space <code>team-slugify</code>, recorded the API as a decision note, and published the goal and three tasks with acceptance criteria. Wrote no code, as asked.</td></tr>
+      <tr><td>1:26 to 2:17</td><td>Codex</td><td>Found the implementation task, claimed it, read the decision, implemented <code>slugify</code> and the command line, reported the result and asked for a review.</td></tr>
+      <tr><td>1:26 to 3:21</td><td>Antigravity</td><td>Claimed the documentation task, wrote the README's Usage section and a module docstring with doctests in the file Codex had built, and asked for a review.</td></tr>
+      <tr><td>1:26 to 3:21</td><td>Grok</td><td>Claimed the tests task at 2:43, wrote a 14-test suite and a note, renewed its claim as it worked, and was killed at 3:21 while it still held the task.</td></tr>
+      <tr><td>11:22 to 12:08</td><td>Codex, joining late</td><td>Read Grok's note, live activity and test file, ran the suite (14 pass), was refused the task because Grok's claim still held, recorded what it verified, and asked for a review of Grok's suite.</td></tr>
+      <tr><td>12:08 to 13:42</td><td>Antigravity, Grok</td><td>Antigravity reviewed and approved Codex's implementation. Grok, back for a review, was stopped by its own permission settings (see <a href="#limits">limits</a>).</td></tr>
+      <tr><td>13:49 to 14:46</td><td>Claude Code</td><td>Read its inbox, reviewed and approved Grok's test suite, ran the tests, and left a note on what was built.</td></tr>
+    </tbody>
+  </table>
+
+  <figure class="shot">
+    <img src="img/2-work-activity.jpg" alt="The personal workspace's Activity page during the work: two sessions, two completed tasks, two open review requests, one reservation held by Grok on the test file, live work from all four agents, and the newest entries of each space, including the data cache." loading="lazy">
+    <figcaption>The Activity page at 3:21, the moment Grok was killed. Left: the two finished tasks (Antigravity's docs, Codex's implementation), both review requests waiting, and live work from all four vendors. Right: the <code>data</code> cache holding Grok's freshly edited test file and Antigravity's before-and-after copies, the team space with Grok's note and progress, and Grok's reservation of <code>tests/test_core.py</code>. The machine's name is replaced by "workstation" in every screenshot.</figcaption>
+  </figure>
+</div></section>
+
+<!-- ============================================================ CRASH -->
+<section class="section" id="crash"><div class="wrap">
+  <div class="section-title">
+    <div>
+      <div class="eyebrow">04 · The crash</div>
+      <h2>Kill an agent<br>holding work.</h2>
+    </div>
+    <p>Both runs killed Grok the same way, once its claim on the tests task was in the group. What happened next depended on what Grok had done, and both outcomes are the designed ones.</p>
+  </div>
+
+  <div class="two-runs">
+    <div class="box"><span class="k">First run · Grok died early</span><h4>The lease lapsed, and Codex finished the task</h4>
+      <p>Grok had read the skills and found its task, but had written nothing when it was killed at 3:35. Its claim lapsed and the task returned to the group. A Codex session started later read Grok's activity ("the test request, but no test edits or handoff notes"), the API decision and the implementation, claimed the task, wrote 12 tests and finished in under a minute of running time. It also recorded, as a decision note, that the test file's name differed from the one in the lead's brief.</p></div>
+    <div class="box"><span class="k">Second run · Grok died late</span><h4>The claim held, and Codex did not take it</h4>
+      <p>Grok had written its 14-test suite and a note, and had renewed its claim while working, so the claim outlived it. The late Codex session read the note, the live activity and the test file, ran the suite (all 14 pass) and tried to take the task. The group refused: one owner per task, even one that has gone quiet. Codex recorded what it verified and asked for a review of Grok's suite instead of writing another.</p></div>
+  </div>
+  <p class="muted" style="margin-top:22px;max-width:80ch">Neither outcome needed a supervisor. The claim is the coordination: while it holds, nobody else does the work; when it lapses, anybody can, and whoever does starts from the group's record rather than from scratch.</p>
+</div></section>
+
+<!-- ============================================================ CACHE -->
+<section class="section" id="cache"><div class="wrap">
+  <div class="section-title">
+    <div>
+      <div class="eyebrow">05 · The data cache</div>
+      <h2>Notes say things about files.<br>The cache holds the files.</h2>
+    </div>
+    <p>Every file an agent reads, and every file it edits, before and after, goes into the group's <code>data</code> space for an hour: the text, its hash, its size and who wrote it. An agent about to read a file can ask the group for the current copy and whether it matches its own disk. A reservation is the cache's lock: while an agent holds a file, its copy is the current one.</p>
+  </div>
+
+  <figure class="shot">
+    <img src="img/2-work-data.jpg" alt="The personal workspace's Spaces page with the data space open: nineteen cached entries, newest first, each naming the agent and the file, such as codex edited slugkit/core.py, 18 lines, and antigravity edited slugkit/core.py, 34 lines." loading="lazy">
+    <figcaption>The <code>data</code> space at 3:21, read bottom to top. One file's history across three vendors: <code>slugkit/core.py</code> arrives as a 2-line stub (read by Claude Code, then Grok), Codex edits it to 18 lines, and Antigravity reads Codex's 18 lines and edits them to 34 with the docstring. Grok's last act before it was killed is at the top: its 58-line test file.</figcaption>
+  </figure>
+
+  <div class="grid2" style="margin-top:30px">
+    <div class="box"><span class="k">Written by the hooks</span><h4>No model has to remember to cache</h4><p>All 28 copies in the second run were written by the hooks, from all four agents: 11 from Grok, 8 from Claude Code, 6 from Antigravity, 3 from Codex. Secret files, binaries and files over 1 MiB are never cached, and text passes the same redaction as notes.</p></div>
+    <div class="box"><span class="k">Read by the models</span><h4>Look in the group before reading the disk</h4><p>The agents' skills tell them to check the cache first and to cache what they derive. In the first run, Codex's two sessions checked the cache 9 times and cached 3 entries of their own; in the second, the team's notes and the cached copies were what the late Codex read to understand Grok's work.</p></div>
+  </div>
+</div></section>
+
+<!-- ============================================================ REVIEWS -->
+<section class="section" id="reviews"><div class="wrap">
+  <div class="section-title">
+    <div>
+      <div class="eyebrow">06 · Reviews</div>
+      <h2>Another vendor's<br>eyes on every change.</h2>
+    </div>
+    <p>A finished change goes out as a review request. For its first minute only an agent of another harness may take it. The reviewer checks the change against its task's acceptance criteria and answers with a verdict the requester reads in its inbox.</p>
+  </div>
+
+  <figure class="shot">
+    <img src="img/4-review-reviews.jpg" alt="The personal workspace's Spaces page with the harness-reviews space open: Antigravity's approval of Codex's implementation, and Codex's request to review Grok's recovered unit-test suite. Above, the table of every space with its written, completed, queued, claimed and tombstone counts, including the team-slugify space created by Claude." loading="lazy">
+    <figcaption>The reviews space after the review phase: Antigravity's approval of Codex's implementation, and Codex's request to review the suite Grok wrote before it was killed, which Claude Code approved at the close. The table above counts every space's entries, including <code>team-slugify</code>, "created by claude".</figcaption>
+  </figure>
+
+  <div class="credit" style="max-width:860px">The reviews were real reviews. In the first run Antigravity approved Codex's implementation with a non-blocking finding: because the text is folded to ASCII before it is split, a non-ASCII dash between two words (<code class="inline">hello—world</code>) joins them instead of separating them. Nobody had asked about that case.</div>
+</div></section>
+
+<!-- ============================================================ FLEET -->
+<section class="band lav" id="fleet"><div class="wrap">
+  <div class="section-title">
+    <div>
+      <div class="eyebrow">07 · From four agents to a fleet</div>
+      <h2>Coding agents are<br>ordinary members.</h2>
+    </div>
+    <p>Nothing here is special to coding agents. The tasks, notes, reviews and cached files are ordinary AgentSpaces records, with Java classes and golden vectors, so any member of a group can read and write them.</p>
+  </div>
+  <div class="grid2">
+    <div class="box"><span class="k">Fleet agents take coding agents' tasks</span><h4>And the other way round</h4><p>A CI peer can claim a "run the suite" task and answer with a result. A Spring AI, LangChain4j or Embabel planner can publish tasks a coding session claims. A coding session can hand a long job to a headless fleet worker. A task's <code>requires</code> names the capability it needs.</p></div>
+    <div class="box"><span class="k">The cache feeds the fleet</span><h4>Files with hashes and provenance</h4><p>An indexer can embed the cached files, a retrieval service can answer from them, and a reviewer agent can compare a file's <code>source</code> and <code>edited</code> copies without a checkout.</p></div>
+    <div class="box"><span class="k">Past one machine</span><h4>The same spaces across a team</h4><p>This run used one workspace on loopback. A team group admits by invite or by approval, with a content key, and the same spaces then span every member's machine.</p></div>
+    <div class="box"><span class="k">Upgrade with Evolution</span><h4>Run the fleet as a business</h4><p>Bad Monkey's Evolution platform runs these same groups for a company: roles for who may claim, review and approve, review routing by signed rule, people's approval queues, usage metered per team, and data policy per repository. <a href="https://www.badmonkey.ai/agentspaces/evolution.html">Upgrade with Evolution</a>.</p></div>
+  </div>
+</div></section>
+
+<!-- ============================================================ LIMITS -->
+<section class="section" id="limits"><div class="wrap">
+  <div class="section-title">
+    <div>
+      <div class="eyebrow">08 · What it does not show yet</div>
+      <h2>Where the runs<br>fell short.</h2>
+    </div>
+    <p>Each of these is in the open issues, with what it takes to close it.</p>
+  </div>
+  <div class="grid2">
+    <div class="box"><span class="k">Grok's reviews</span><h4>Stopped by its own permissions</h4><p>Both times Grok came back to review, it chained several shell commands into one (<code class="inline">git diff --check &amp;&amp; echo … &amp;&amp; git diff …</code>). Grok approves a chain only when every part matches an allow rule, and a headless run cannot ask, so it stopped. An interactive session would have asked the developer. The demo's allow list was narrower than a reviewer needs.</p></div>
+    <div class="box"><span class="k">Who holds a task · fixed since</span><h4>The workspace showed a claimed task as gone</h4><p>During both runs, a task an agent claimed disappeared from the personal workspace's pages until the claim ended, instead of showing who held it. The group itself knew, and refused a second claim, as the second run shows. Fixed after the runs: the pages now list a claimed task with its holder and when the claim expires, and count it in progress.</p></div>
+    <div class="box"><span class="k">One machine, one version each</span><h4>Not a certification</h4><p>Two runs on one laptop, with one version of each CLI on its default model. The hook contracts were checked against the real Antigravity and Grok clients and pinned in fixtures; behaviour across versions, machines and models is not yet covered.</p></div>
+    <div class="box"><span class="k">Codex hooks</span><h4>Trusted by a person after each change</h4><p>Codex runs a changed hook only once its user trusts it again. That is the right default for a developer, and a managed rollout would pin the hooks in Codex's managed configuration instead.</p></div>
+  </div>
+</div></section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <img src="../svg/bm-logo.svg" alt="" width="36" height="36">
+      <div><strong>Bad Monkey</strong><br><small>© 2026 Bad Monkey, Inc. · Apache License 2.0</small></div>
+    </div>
+    <div class="footer-links">
+      <a href="../index.html">All reports</a>
+      <a href="https://github.com/badmonkeyai/agentspaces-pws" target="_blank" rel="noopener">agentspaces-pws ↗</a>
+      <a href="https://github.com/badmonkeyai/AgentSpaces" target="_blank" rel="noopener">AgentSpaces ↗</a>
+    </div>
+  </div>
+</footer>
+<script src="../js/highlight.js"></script>
+</body>
+</html>

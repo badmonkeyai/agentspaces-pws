@@ -30,6 +30,7 @@
 //! | [`support`] | `RepoResolver`, `RepoPolicy`, `Durations`, `Redactor`, `OperationLog`, `TokenFile` |
 
 pub mod api;
+pub mod cache;
 pub mod content;
 pub mod context;
 pub mod coord;
@@ -44,6 +45,7 @@ pub mod logfile;
 pub mod mcp;
 pub mod notes;
 pub mod serve;
+pub mod store;
 pub mod support;
 
 use std::collections::{BTreeSet, HashMap};
@@ -170,6 +172,14 @@ pub struct Settings {
     pub api_port: Option<u16>,
     /// The largest request body.
     pub max_body: usize,
+    /// The data cache (D14): on unless `AGENTSPACES_CACHE=0`.
+    pub cache_enabled: bool,
+    /// How long a cached copy lives (`AGENTSPACES_CACHE_TTL`, minutes): 60 minutes.
+    pub cache_ttl: Duration,
+    /// The largest file or text cached (`AGENTSPACES_CACHE_MAX`, bytes): 1 MiB.
+    pub cache_max: u64,
+    /// The durable copy of the spaces (srad/durable-spaces.md section 3.3): on unless `AGENTSPACES_DURABLE=0`.
+    pub durable: bool,
 }
 
 impl Settings {
@@ -198,6 +208,10 @@ impl Settings {
             edit_lease: Duration::from_secs(30 * 60),
             api_port: Some(7470),
             max_body: 64 * 1024,
+            cache_enabled: true,
+            cache_ttl: Duration::from_secs(60 * 60),
+            cache_max: 1024 * 1024,
+            durable: true,
         }
     }
 
@@ -408,6 +422,8 @@ pub struct Resident {
     // The content swarm over the current fleet's peer, started at first use (D11); a move to another
     // group starts it again over the new peer.
     content: Mutex<Option<(String, agentspaces::content::Content)>>,
+    // The durable copy of the spaces ([`store`]).
+    store: store::Store,
 }
 
 /// Why a session's agent went away.
@@ -449,6 +465,7 @@ impl Resident {
             live_on,
             state: Mutex::new(state),
             content: Mutex::new(None),
+            store: store::Store::default(),
         })
     }
 
@@ -693,6 +710,19 @@ impl Resident {
             "api": "/harness/v1",
         });
         out["sessions"] = Value::Array(self.sessions().await.iter().map(Snapshot::view).collect());
+        // What anti-entropy did on this peer: the rounds it ran, and the digests it answered, paced or cut short.
+        // How a member that lost its copies (a restarted personal workspace) is refilled shows here.
+        let c = peer.counters().await;
+        out["antiEntropy"] = json!({
+            "rounds": c.listen.rounds, "probeRounds": c.listen.probe_rounds,
+            "pullsAnswered": c.listen.pulls_answered, "pullFrames": c.listen.pull_frames,
+            "pullsPaced": c.listen.pulls_paced, "digestsTruncated": c.listen.digests_truncated,
+            "pullRespsUnsolicited": c.listen.pull_resps_unsolicited,
+            "framesReceived": c.frames_received, "reconnects": c.reconnects,
+            "reconnectProbes": c.reconnect_probes, "seedPings": c.seed_pings,
+            "displacedDigestAnswers": c.displaced_digest_answers, "ignoredKinds": c.ignored_kinds,
+            "malformed": c.malformed,
+        });
         out
     }
 
@@ -940,6 +970,39 @@ impl Resident {
         old
     }
 
+    /// Restores the current group's spaces from their durable copies ([`store`]); answers how many took
+    /// entries. Nothing when `AGENTSPACES_DURABLE=0`.
+    pub async fn restore_spaces(&self) -> usize {
+        if !self.settings.durable {
+            return 0;
+        }
+        self.store.restore(self).await
+    }
+
+    /// Holds the harness spaces and `data` from the start (one pull each), so the resident is a full replica of
+    /// them and its durable copy has them all, not only the ones a session touched since the start. Nothing when
+    /// `AGENTSPACES_DURABLE=0`, where a space opens at its first use as before.
+    pub async fn hold_spaces(&self) {
+        if !self.settings.durable {
+            return;
+        }
+        let fleet = self.fleet();
+        for name in self.settings.spaces.all() {
+            if let Err(e) = fleet.space(&name).pull().await {
+                tracing::debug!(space = %name, error = %e, "space not pulled at start; its first use opens it");
+            }
+        }
+    }
+
+    /// Writes the durable copy of every space that changed since it was last written ([`store`]); answers how
+    /// many files it wrote. Nothing when `AGENTSPACES_DURABLE=0`.
+    pub async fn flush_spaces(&self) -> usize {
+        if !self.settings.durable {
+            return 0;
+        }
+        self.store.flush(self).await
+    }
+
     /// Retires every session, for a stop.
     pub async fn close(&self) {
         let mut state = self.state.lock().await;
@@ -1078,7 +1141,10 @@ pub async fn run_ticker(resident: std::sync::Arc<Resident>, mut stop: tokio::syn
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            _ = every.tick() => resident.tick().await,
+            _ = every.tick() => {
+                resident.tick().await;
+                resident.flush_spaces().await;
+            }
             _ = stop.changed() => return,
         }
     }

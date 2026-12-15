@@ -7,6 +7,19 @@ What changed in the personal workspace (PWS) and its harness for coding agents (
 The first public version, from its own repository. It builds on the AgentSpaces 0.8.0 core. Nothing is
 on Maven Central yet; build from a clone, as [CONTRIBUTING.md](CONTRIBUTING.md) lays out.
 
+- **The data cache (2026-12-12).** Notes state things about files; the group's `data` space now holds the files'
+  text. Every harness's hooks cache the files a session reads and edits (before and after the edit) as
+  `aspace:harness/Data@1` entries for 60 minutes, and two new MCP tools, `cache_get` and `cache_put`, let a model
+  look before it reads and cache what it derives. While a session holds a file's reservation, its copy is the
+  current one. Secret files, binaries and files over 1 MiB are never cached, text is redacted, and
+  `AGENTSPACES_CACHE=0` or a repository's `"cache": false` turns it off. The Claude Code and Codex plugins'
+  `PostToolUse` hooks now see reads and edits too.
+- **Antigravity and Grok, checked against their CLIs (2026-12-12).** Antigravity (`agy` 1.5.30): the prompt reaches
+  the resident on each turn's first model call, with the group's digest injected back; the installer no longer
+  treats a disabled plugin as foreign. Grok (`grok` 2.0.15): its edit tool `search_replace` is recognized; the Stop
+  reminder and pre-edit file context reach the model; the session-end `Stop` no longer registers an ended session
+  again; `StopCancelled` writes a checkpoint. Both have hook fixtures captured from the real clients.
+
 - **Activity, and a new look for the web UI (2026-12-12).**
   - A new **Activity** page shows what every space of a group is doing, as the dev dashboard's Personal Workspaces page does. It shows the coding sessions with their latest checkpoints, the tasks with their state, and the review requests with their verdicts. Then come the reservations, the newest notes, and the live work. Last, each space with its newest entries, whatever wrote them. The API route is `GET /pws/api/v1/groups/{key}/activity`.
   - The web UI wears the Bad Monkey look from the site template: cream paper, ink borders, hard offset shadows, and mono kickers. Its buttons, inputs, and selects are restyled. DM Sans, DM Mono, and Space Grotesk ship in the jar under the SIL Open Font License, since the UI loads nothing from outside it. It has one light scheme instead of following the system's dark mode.

@@ -73,6 +73,8 @@ document, which every AgentSpaces client already reads. Nothing here is publishe
 
 ## Where to read next
 
+- [harness/docs/plugins.md](harness/docs/plugins.md): install, verify and remove all four coding-harness integrations.
+
 - [docs/running.md](docs/running.md): the directory, the ports, the settings, and the API.
 - [docs/agentspaces-pws.md](docs/agentspaces-pws.md): the design, its decisions, and the build record.
 - [harness/README.md](harness/README.md): the harness for coding agents, and its docs in

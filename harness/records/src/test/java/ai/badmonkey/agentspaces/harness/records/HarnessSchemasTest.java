@@ -27,7 +27,7 @@ class HarnessSchemasTest {
     /** D4: every harness record is named aspace:harness/<Name>@1 and resolves back to its class. */
     @Test
     void everyHarnessRecordHasItsNamespacedName() {
-        assertThat(HarnessSchemas.RECORDS).hasSize(9);
+        assertThat(HarnessSchemas.RECORDS).hasSize(10);
         for (Class<? extends Record> type : HarnessSchemas.RECORDS) {
             String name = "aspace:harness/" + type.getSimpleName() + "@1";
             assertThat(schemas.schemaNameOf(type)).isEqualTo(name);

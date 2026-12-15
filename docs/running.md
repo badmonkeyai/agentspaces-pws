@@ -36,6 +36,12 @@ owner-only:
 - `join-requests.json`: join requests and what became of them.
 - `local/<group>.invite`: for each invite group, the key this machine's own clients join with.
 - `pdt/` and `content/`: the persistent trees and the content swarm's store.
+- `spaces/<group id>/<space>.state`: the durable copy of every space the PWS holds, so a restart with no
+  other member online brings back what members wrote. Each file is the space's signed entries and claims
+  as members exchange them; a restart checks every signature again, refuses a changed entry, and leaves
+  out an entry whose lease ended while the PWS was down. Written a few seconds after a space changes and
+  at a clean stop. While it is on, the PWS advertises itself a keeper (`space.keeper=1`), and members
+  that admit it reconcile with it first.
 - `token`: the install token the API and the web UI need.
 - `log/YYYY-MM-DD.jsonl`: one line per change the PWS saw (members, agent cards, entries, files),
   kept 30 days. A line names types, spaces, peers, and agents, never an entry's value.
@@ -77,6 +83,7 @@ The PWS refuses to start when a port it needs is taken, and names the port.
 | `pws.beacon.ttl` / `pws.beacon.refresh` | `5m` / `5s` | the document's cache lifetime, and how often the PWS rebuilds it |
 | `pws.console.enabled` / `pws.console.port` | `true` / `7673` | the core console on loopback; it needs no sign-in, so any local program can read it |
 | `pws.log.retention` / `pws.log.every` | `30d` / `5s` | how long the log keeps a day, and how often the PWS looks for changes |
+| `pws.durable.enabled` / `pws.durable.every` | `true` / `5s` | whether the PWS keeps `spaces/` (and advertises itself a keeper), and how often it writes the spaces that changed |
 
 ## The web UI
 
@@ -86,13 +93,18 @@ paste the install token into the sign-in page. Pages: Home (with a link to the c
 every space of a group is doing: sessions, tasks, review requests, reservations, notes, live work, and each
 space's newest entries), Groups
 (with each founding document), Spaces (each space's entries, newest first, with their values),
-Sessions (Claude Code and Codex sessions, their live activity, and their notes), Files (the
+Sessions (Claude Code, Codex, Antigravity CLI and Grok Build CLI sessions, their supported live activity, and their notes), Files (the
 file-share map Desktop and the Groovy console share into, and the content swarm), Peers (members and
 agent cards), and Log. Pages redraw when the log records a change, through Server-Sent Events, and
 poll every 5 s while the stream is down. The UI wears the Bad Monkey look (`web/site-template` in the
 AgentSpaces workspace): cream paper, ink borders, hard offset shadows, and DM Sans, DM Mono, and Space
 Grotesk, which it serves from the jar (`pws-ui/fonts/`, SIL Open Font License) since it loads nothing from
 outside it.
+
+The UI has a dark theme (`web/site-template/darkmode`): cream ink on near-black paper, hard purple shadows,
+and the same accents. It follows your system setting until you pick one with the toggle at the right of the
+top bar, which cycles Light, Dark and System; the choice is kept in that browser (`localStorage`,
+`agentspaces-pws-theme`) and applies before the page draws, so there is no flash of the other theme.
 
 `node tools/a11y.mjs --axe <axe.min.js>` runs axe-core's WCAG 2.1 A and AA rules over every page in
 the light and the dark scheme, against a running PWS. It needs Chrome.
@@ -126,7 +138,7 @@ requires the beacon to be signed by the PeerID in `pws.json`, and the home group
 When the home group admits by invite, each uses the PWS's local invite,
 `local/<group>.invite` in the PWS's directory (`pws.json` names it), so your own programs need no approval.
 
-- **The harness** (`agentspaces resident`, which Claude Code and Codex hooks start) joins the home group
+- **The harness** (`agentspaces resident`, which coding-client hooks or MCP calls start) joins the home group
   at start. The Sessions page shows this machine's resident, its sessions, their live work, and their
   notes.
 - **The Groovy console**'s **Configure peer…** form starts filled in with the home group's join
@@ -217,7 +229,7 @@ Every route answers only a loopback `Host` header.
 | `GET /pws/api/v1/groups` | yes | each group: name, id, admission, founder, members, spaces |
 | `GET /pws/api/v1/groups/{key}/founding` | yes | the signed founding as base64 CBOR and as a starter YAML snippet |
 | `GET /pws/api/v1/groups/{key}/spaces` | yes | each space's counts, and for a created `team-*` space its `purpose` and `createdBy` |
-| `GET /pws/api/v1/groups/{key}/spaces/{name}/entries?page=` | yes | 100 available entries a page, newest first, with type, writer, size, lease, tags, and value |
+| `GET /pws/api/v1/groups/{key}/spaces/{name}/entries?page=` | yes | 100 entries a page, newest first: the available ones and the ones a live claim holds (`state` `claimed`, with `claimedBy` and `claimExpires`), with type, writer, size, lease, tags, and value |
 | `GET /pws/api/v1/groups/{key}/members` | yes | the members, this PWS first, with roles and endpoints |
 | `GET /pws/api/v1/groups/{key}/cards` | yes | the agent cards |
 | `GET /pws/api/v1/groups/{key}/files` | yes | `shared`: the file-share map's files; `swarm`: the content swarm's files, with holders |
@@ -244,3 +256,7 @@ Every route answers only a loopback `Host` header.
 `aspace://`. A request that changes state must carry no `Origin` header or the PWS's own, and a JSON
 change must say `Content-Type: application/json`. A refused change answers 400, or 409 when it
 conflicts with what the PWS holds.
+
+## Coding-harness setup
+
+For Claude Code, Codex, Antigravity CLI and Grok Build CLI, use the [four-harness guide](../harness/docs/plugins.md). It covers installation, client-specific context/completion, verification and removal. The Rust resident joins this PWS; updating the PWS alone does not upgrade or restart that resident. See [resident upgrades](../harness/docs/resident.md#upgrading-the-resident) and the separate [live/cache controls](../harness/docs/live.md).

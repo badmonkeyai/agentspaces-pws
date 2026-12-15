@@ -203,6 +203,31 @@ class UiAndApiTest {
                 assertThat(taskSpace).isNotNull();
                 assertThat(taskSpace.path("entries").asInt()).isEqualTo(2);
                 assertThat(taskSpace.path("recent").toString()).contains("Fix the upload retry").contains("Renamed the logger");
+                // Another member claims the open task: the PWS shows who holds it, instead of dropping it from its
+                // pages until the claim ends (the claimed entries readAll leaves out).
+                clientHome.space("harness-tasks").take(Template.of(Task.class), Lease.of(Duration.ofMinutes(5)),
+                        Duration.ofSeconds(5)).orElseThrow();
+                await(() -> get("groups/" + key + "/activity").path("counts").path("claimedTasks").asInt() == 1);
+                JsonNode claimed = null;
+                for (JsonNode t : get("groups/" + key + "/activity").path("tasks")) {
+                    if (t.path("title").asText().equals("Fix the upload retry")) {
+                        claimed = t;
+                    }
+                }
+                assertThat(claimed).as("the claimed task is still listed").isNotNull();
+                assertThat(claimed.path("status").asText()).isEqualTo("claimed");
+                assertThat(claimed.path("claimedBy").asText()).as("the holder, by its agent").isNotBlank();
+                assertThat(Instant.parse(claimed.path("claimExpires").asText())).isAfter(Instant.now());
+                int inProgress = -1;
+                for (JsonNode s : get("groups/" + key + "/spaces")) {
+                    if (s.path("name").asText().equals("harness-tasks")) {
+                        inProgress = s.path("inProgress").asInt();
+                    }
+                }
+                assertThat(inProgress).as("the Spaces page counts it in progress").isEqualTo(1);
+                assertThat(get("groups/" + key + "/spaces/harness-tasks/entries").path("entries").toString())
+                        .as("the entries page lists it, claimed").contains("\"state\":\"claimed\"")
+                        .contains("Fix the upload retry");
                 // The Spaces page's entries carry their one line and when they were written.
                 JsonNode note = get("groups/" + key + "/spaces/harness-notes/entries").path("entries").get(0);
                 assertThat(note.path("summary").asText()).isEqualTo("Upload test is flaky");

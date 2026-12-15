@@ -13,7 +13,8 @@ the other way round. The `harness-reviews` space holds the requests.
 When you finish a change worth a second look (a feature, a fix with a subtle cause, anything you would
 want a colleague to read), `review_request` it:
 
-- `title` and `brief`: what changed and why, the files, the repository, how to run its tests;
+- `title` and `brief`: what changed and why, the files, the repository, how to run its tests; start the
+  brief with `From <your agent id>: ` (the id in your opening context), so the reviewer knows whom to ask;
 - `criteria`: what the reviewer checks it against (the task's acceptance criteria, the invariants);
 - `artifacts` (roots from `publish_content`, such as the diff) and `commits`, so the reviewer reads
   exactly what you changed; `task` when the work is for one.
@@ -37,7 +38,8 @@ Each prompt lists the review requests you may take. Take one at your next pause:
    changes the brief does not mention.
 3. `review_complete` with a verdict: `approve`, `changes` (say exactly what must change, and why), or
    `comment` (worth saying, not blocking), a summary of what you checked and found, and `findings`
-   (artifact roots or note ids) for the detail.
+   (artifact roots or note ids) for the detail. Start the summary with `From <your agent id>: To
+   <requester's agent id>: `, so the requester knows who reviewed it and can come back with questions.
 
 Review; do not fix. Changes go back to the requester, who owns the work.
 

@@ -83,8 +83,16 @@ Questions can be sent to `oss [at] badmonkey.ai`
   redaction first: private keys, Anthropic, OpenAI, AWS, GitHub, Slack, and
   Google keys, JWTs, and `secret=`-style assignments, plus any patterns in
   `AGENTSPACES_REDACT` (one pattern per line).
-- **Edits are notes, not content.** Live sharing records the path of a file a
-  session edits and a line count, never the file's text.
+- **Live entries are notes, not content.** Live sharing records the path of a file
+  a session edits and a line count, never the file's text.
+- **File text goes only to the data cache, through its guards.** The hooks cache
+  the files a session reads and edits in the group's `data` space for 60 minutes
+  (D14), so other agents need not read or parse them again. Secret files (`.env`,
+  keys, certificates, credentials, and anything under `.git`, `.ssh`, `.gnupg` or
+  `.aws`), binaries and files over 1 MiB are never cached, and the text passes the
+  same redaction as notes. `AGENTSPACES_CACHE=0` turns the cache off for a
+  resident; `"cache": false` in a repository's `.agentspaces/live.json` turns it
+  off there.
 - **Live sharing is off until you turn it on** (`agentspaces live on`). A
   repository opts out with `.agentspaces/live.json`, and a session with
   `AGENTSPACES_LIVE=0`.
@@ -102,6 +110,10 @@ Questions can be sent to `oss [at] badmonkey.ai`
   an admission policy and a content key, as [docs/live.md](harness/docs/live.md) says.
 - **Redaction is pattern matching.** A secret in a shape no pattern names goes
   through. Do not paste secrets into prompts on a machine with live sharing on.
+- **The data cache shares file text with the group.** Every member of the group
+  can read the files sessions read and edit. In a repository whose source must not
+  leave the machine, set `"cache": false` in `.agentspaces/live.json`, or run the
+  resident with `AGENTSPACES_CACHE=0`.
 - **Processes running as you can read the token.** The token stops other users
   and web pages, not other programs in your account.
 - **A harness trusts what the context says.** Notes and digests other sessions
@@ -116,8 +128,8 @@ approval, or local invite, that lets a revoked key or approval keep its access, 
 as HTML, that writes a key, token, or credential readable by others, or that lets a forged beacon or
 founding pass a client's checks. For the harness (`harness/`): anything that lets a caller without the
 token use the resident's API, that reaches it from off the machine, that shares text redaction should
-have removed or edit content rather than an edit note, that shares while live sharing is off or opted
-out, or that lets one session write as another.
+have removed, that caches a file the cache's guards exclude or caches while the cache is off, that shares
+while live sharing is off or opted out, or that lets one session write as another.
 
 Out of scope: the clients that join the PWS (report those in their own repositories), the coding
 harnesses themselves and the model providers, and an `open` group whose operator exposed it as above.
