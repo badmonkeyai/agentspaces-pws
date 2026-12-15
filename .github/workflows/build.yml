@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out the PWS
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: agentspaces-pws
       - name: Docs lint
@@ -49,32 +49,32 @@ jobs:
         working-directory: agentspaces-pws
         run: node tools/docs-lint.mjs . && node tools/docs-lint.mjs harness
       - name: Check out agentspaces-test-measure
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: badmonkeyai/agentspaces-test-measure
           ref: ${{ env.TEST_MEASURE_REF }}
           path: agentspaces-test-measure
       - name: Check out the AgentSpaces core
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: badmonkeyai/agentspaces
           ref: ${{ env.AGENTSPACES_REF }}
           path: agentspaces
       - name: Check out agentspaces-bootstrap
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: badmonkeyai/agentspaces-bootstrap
           ref: ${{ env.BOOTSTRAP_REF }}
           path: agentspaces-bootstrap
       - name: Check out agentspaces-beacon
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: badmonkeyai/agentspaces-beacon
           ref: ${{ env.BEACON_REF }}
           path: agentspaces-beacon
       - name: Check out agentspaces-rust
         # The harness's agentspaces binary builds on its crates through path dependencies.
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: badmonkeyai/agentspaces-rust
           ref: ${{ env.AGENTSPACES_RUST_REF }}
