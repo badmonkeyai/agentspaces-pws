@@ -61,6 +61,7 @@ lists the documents.
 
 - [grok/README.md](grok/README.md): first-party Grok native hooks, owned setup and model-requested fleet context; live-client acceptance pending.
 - [antigravity/README.md](antigravity/README.md): native Antigravity plugin, setup and current live-validation limits.
+- [docs/skills.md](docs/skills.md): what each harness tells its agent, what goes in each space, and the companion block for your project's instruction file; each harness folder has a `SKILLS.md`.
 - [docs/plugins.md](docs/plugins.md): all four integrations, verification, removal, MCP tools and attribution.
 - [docs/hooks.md](docs/hooks.md): the lifecycle differences and manual hook wiring.
 - [docs/live.md](docs/live.md): sharing sessions' work while it happens, and opting out.

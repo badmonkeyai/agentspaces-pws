@@ -9,6 +9,7 @@ page that uses the shared assets here, copied from the Bad Monkey site template 
 | Path | What it is |
 |---|---|
 | [index.html](index.html) | The landing page: every report, newest first. |
+| [setup-guide/](setup-guide/README.md) | Set up the PWS and the four coding agents on a development machine, with screenshots. |
 | [four-harnesses/](four-harnesses/README.md) | Four coding agents from four vendors finish one feature through AgentSpaces. |
 | [css/](css/README.md) | The Bad Monkey stylesheet and the reports' own additions. |
 | [js/](js/README.md) | The syntax highlighter. |

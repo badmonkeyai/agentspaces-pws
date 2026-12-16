@@ -446,7 +446,7 @@ const pages = {
       : h("p", { class: "empty" }, empty);
 
     const live = a.live.length ? h("ol", { class: "feed" }, a.live.map((x) => h("li", {},
-      h("span", { class: "chip" }, x.kind), h("span", { class: "feed-text" }, h("b", {}, who(null, x.harness)), ": ", x.text || x.paths.join("  ")),
+      h("span", { class: "chip" }, x.kind), h("span", { class: "feed-text" }, h("b", {}, who(null, x.harness)), ": ", x.text || (x.steps || []).join(" → ") || x.paths.join("  ")),
       h("span", { class: "muted small" }, age(x.at)))))
       : h("p", { class: "empty" }, "No live work: live sharing is off (agentspaces live on), or nobody is working.");
 

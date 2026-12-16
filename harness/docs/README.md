@@ -4,6 +4,7 @@ Written for: anyone looking for a document in this repository.
 
 | Document | Written for | What it holds |
 |---|---|---|
+| [skills.md](skills.md) | developers setting up a harness on a project, and maintainers of what agents are told | The instructions each harness gives its agent, the four skills, what goes in each space, and the companion block for a project's own instruction file |
 | [plugins.md](plugins.md) | developers using any of the four harnesses | Install, verify, update and remove Claude Code, Codex, Antigravity and Grok; MCP tools and attribution |
 | [hooks.md](hooks.md) | developers wiring a harness | Lifecycle/output differences for all four clients and manual Claude/Codex wiring |
 | [live.md](live.md) | developers sharing work between sessions | Live activity, the independent file cache, and their controls |

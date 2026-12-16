@@ -297,6 +297,8 @@ final class ActivityView {
             row.put("harness", a.harness());
             row.put("kind", a.kind());
             row.put("text", text(a.text()));
+            ArrayNode steps = row.putArray("steps");
+            a.steps().forEach(steps::add);
             ArrayNode paths = row.putArray("paths");
             a.paths().forEach(paths::add);
             row.put("at", Instant.ofEpochMilli(a.at()).toString());
