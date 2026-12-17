@@ -6,7 +6,9 @@
 //
 //   node tools/a11y.mjs --axe <path to axe.min.js> [--pws http://127.0.0.1:7670] [--dir ~/.agentspaces/pws]
 //                       [--shots <folder>]   also saves a PNG of each page in each scheme
-//                       [--full]             with --shots, the whole page rather than the window
+//                       [--full]             with --shots, the whole page rather than the window; a page taller
+//                                            than 16,000 px is scaled to fit, and its top 1,600 px is also kept
+//                                            at full size as <scheme>-<page>-top.png
 //
 // It drives Chrome over the protocol, not with --screenshot: the pages hold a Server-Sent Events stream
 // open, and headless Chrome's --virtual-time-budget waits for the network to go quiet, which it never does.
@@ -27,6 +29,8 @@ const dir = arg("dir", join(homedir(), ".agentspaces", "pws"));
 const axePath = arg("axe", process.env.AXE);
 const shots = arg("shots", null);
 const full = process.argv.includes("--full");
+/** The height of the full-size top kept for a page too tall to capture unscaled, in CSS pixels. */
+const TOP_HEIGHT = 1600;
 if (!axePath) {
   console.error("a11y: pass --axe <path to axe-core's axe.min.js> (npm install axe-core puts it in node_modules/axe-core)");
   process.exit(2);
@@ -64,7 +68,13 @@ try {
     const msg = JSON.parse(m.data);
     if (msg.id && waiting.has(msg.id)) { waiting.get(msg.id)(msg); waiting.delete(msg.id); }
   };
-  const send = (method, params = {}) => new Promise((r) => { const n = ++id; waiting.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
+  // Every DevTools call gives up after 60 s rather than waiting for ever.
+  const send = (method, params = {}) => new Promise((r, j) => {
+    const n = ++id;
+    const timer = setTimeout(() => { waiting.delete(n); j(new Error(method + " got no answer in 60 s")); }, 60000);
+    waiting.set(n, (msg) => { clearTimeout(timer); r(msg); });
+    ws.send(JSON.stringify({ id: n, method, params }));
+  });
   const evaluate = async (expression) => {
     const res = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
     if (res.result?.exceptionDetails) throw new Error(JSON.stringify(res.result.exceptionDetails));
@@ -77,7 +87,11 @@ try {
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     for (const page of PAGES) {
       await send("Page.navigate", { url: `${pws}/#${page}` });
-      await sleep(1200);
+      // Wait for this page, not a fixed time: the UI sets the title once a page has drawn ("Files · AgentSpaces
+      // PWS"), and a long page can take longer than any sleep, which once captured Sessions as Files.
+      const title = (page === "/" ? "Home" : page.slice(1).replace(/^./, (c) => c.toUpperCase())) + " · ";
+      for (let t = 0; t < 75 && !(await evaluate("document.title")).startsWith(title); t++) await sleep(200);
+      await sleep(400);
       await evaluate(axe);
       const violations = await evaluate(`axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } })
         .then((r) => r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.length,
@@ -85,8 +99,23 @@ try {
       if (shots) {
         const { mkdirSync, writeFileSync } = await import("node:fs");
         mkdirSync(shots, { recursive: true });
-        const png = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: full });
-        writeFileSync(join(shots, `${scheme}-${page === "/" ? "home" : page.slice(1)}.png`), Buffer.from(png.result.data, "base64"));
+        // Headless Chrome never answers a capture taller than about 16,384 px, so a long page (a busy Files or
+        // Activity page) is captured whole but scaled to fit 16,000 px.
+        const name = `${scheme}-${page === "/" ? "home" : page.slice(1)}`;
+        let params = { format: "png", captureBeyondViewport: full };
+        let size = null;
+        if (full) {
+          size = await evaluate("({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight })");
+          params = { ...params, clip: { x: 0, y: 0, width: size.w, height: size.h, scale: Math.min(1, 16000 / size.h) } };
+        }
+        const png = await send("Page.captureScreenshot", params);
+        writeFileSync(join(shots, `${name}.png`), Buffer.from(png.result.data, "base64"));
+        // A page scaled to fit is hard to read, so its top is kept at full size too: <scheme>-<page>-top.png.
+        if (size && size.h > 16000) {
+          const top = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true,
+            clip: { x: 0, y: 0, width: size.w, height: TOP_HEIGHT, scale: 1 } });
+          writeFileSync(join(shots, `${name}-top.png`), Buffer.from(top.result.data, "base64"));
+        }
       }
       const serious = violations.filter((v) => v.impact === "serious" || v.impact === "critical");
       if (serious.length) failed = true;

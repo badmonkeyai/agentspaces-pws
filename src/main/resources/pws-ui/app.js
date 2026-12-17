@@ -724,8 +724,13 @@ function connect() {
   source.onerror = () => { live = false; };
 }
 
+// Each render takes a number; a render or a redraw that finishes after a newer render started is dropped, so a slow
+// page (a long Files list) that a live redraw was still fetching cannot come back over the page you moved to.
+let generation = 0;
+
 async function render() {
   clearInterval(timer);
+  const mine = ++generation;
   const { path, q } = params();
   const page = pages[path] || pages["/"];
   for (const a of document.querySelectorAll("#nav a")) {
@@ -735,6 +740,7 @@ async function render() {
   }
   try {
     const content = await page({ q });
+    if (mine !== generation) return;
     main.replaceChildren(...[content].flat(2).filter(Boolean));
     document.getElementById("signout").hidden = path === "/signin";
     document.title = (path === "/" ? "Home" : path.slice(1).replace(/^./, (c) => c.toUpperCase())) + " · AgentSpaces PWS";
@@ -743,14 +749,16 @@ async function render() {
       timer = setInterval(() => { if (!live && quiet()) refresh(); }, 5000);
     }
   } catch (err) {
-    if (err.message !== "signed out") main.replaceChildren(h("h1", {}, "Something went wrong"), h("p", { class: "muted" }, err.message));
+    if (mine === generation && err.message !== "signed out") main.replaceChildren(h("h1", {}, "Something went wrong"), h("p", { class: "muted" }, err.message));
   }
 }
 
 async function refresh() {
+  const mine = generation;
   const { path, q } = params();
   try {
     const content = await pages[path]({ q });
+    if (mine !== generation || params().path !== path) return;
     main.replaceChildren(...[content].flat(2).filter(Boolean));
   } catch { /* the next tick tries again */ }
 }

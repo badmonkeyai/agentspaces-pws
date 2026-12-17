@@ -207,6 +207,9 @@ table.kv tr:hover td { background: none; }
 .who { text-decoration: underline dotted var(--line); text-underline-offset: 3px; cursor: help; }
 
 /* ---------- Activity ---------- */
+/* A column never grows past its share for one long word: a reservation's file: path, an id. */
+.split > .col { min-width: 0; }
+.split .mono, .split .id, .recent-text, .plain li { overflow-wrap: anywhere; }
 .split { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr); gap: 32px; align-items: start; }
 .col > h2:first-child { margin-top: 26px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }

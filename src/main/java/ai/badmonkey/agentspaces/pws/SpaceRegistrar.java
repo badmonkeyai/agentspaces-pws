@@ -16,6 +16,7 @@
 package ai.badmonkey.agentspaces.pws;
 
 import ai.badmonkey.agentspaces.agent.AgentSpaces;
+import ai.badmonkey.agentspaces.api.space.ReplicaState;
 import ai.badmonkey.agentspaces.api.space.Space;
 import ai.badmonkey.agentspaces.api.space.Template;
 import ai.badmonkey.agentspaces.harness.records.SpaceInfo;
@@ -37,7 +38,10 @@ import java.util.concurrent.TimeUnit;
  * {@code SpaceInfo} entries of each group's {@code harness-spaces}; a name the group does not have yet, within
  * {@link CreatedSpaces#MAX_PER_GROUP}, is opened in the running peer ({@code GroupContext.open}: no restart, so
  * no member loses its connection) and stored, so the next start declares it with the harness spaces. A name
- * that fails to open is not stored and is tried again on the next look.
+ * that fails to open is not stored and is tried again on the next look. A group's names are read only once its
+ * {@code harness-spaces} replica has caught up with the group (SPEC §7.3, srad/replica-caught-up.md §6), so a PWS
+ * that restarts beside members holding more names than its file did opens the group's first 16, not the first 16
+ * it happens to hold.
  */
 final class SpaceRegistrar implements SmartLifecycle {
 
@@ -52,6 +56,8 @@ final class SpaceRegistrar implements SmartLifecycle {
     private final PwsLog log;
     private final Duration every;
     private final Set<String> refused = new HashSet<>();
+    /** The groups whose {@value #SPACES} replica is still catching up, each noted once. */
+    private final Set<String> waiting = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile ScheduledExecutorService ticker;
 
     SpaceRegistrar(AgentSpaces fleet, CreatedSpaces created, PwsControl control, PwsLog log, Duration every) {
@@ -73,9 +79,20 @@ final class SpaceRegistrar implements SmartLifecycle {
             if (!context.spaceNames().contains(SPACES)) {
                 continue;
             }
+            Space infos = context.space(SPACES);
+            if (infos.replicaState() != ReplicaState.CAUGHT_UP) {
+                // srad/replica-caught-up.md §6: from a replica still catching up the first 16 names this look sees may
+                // not be the group's first 16, so the cap would open and refuse the wrong ones; the next look tries again
+                if (waiting.add(group)) {
+                    LOG.log(System.Logger.Level.INFO, () -> "created spaces of " + group + " wait until " + SPACES
+                            + " has caught up with the group");
+                }
+                continue;
+            }
+            waiting.remove(group);
             List<Space.Entry<SpaceInfo>> entries;
             try {
-                entries = context.space(SPACES).readAllEntries(Template.of(SpaceInfo.class), SCAN);
+                entries = infos.readAllEntries(Template.of(SpaceInfo.class), SCAN);
             } catch (RuntimeException e) {
                 continue; // a group still settling
             }

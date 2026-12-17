@@ -73,6 +73,8 @@ document, which every AgentSpaces client already reads. Nothing here is publishe
 
 ## Where to read next
 
+- [README-skills.md](README-skills.md): AgentSpaces for coding agents, harness by harness: what Claude Code, Codex,
+  Antigravity and Grok each get, the four skills, and how the PWS keeps and shows their work.
 - [harness/docs/plugins.md](harness/docs/plugins.md): install, verify and remove all four coding-harness integrations.
 
 - [docs/running.md](docs/running.md): the directory, the ports, the settings, and the API.

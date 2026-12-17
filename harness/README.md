@@ -59,6 +59,7 @@ lists the documents.
 
 ## Where to read next
 
+- [README-skills.md](../README-skills.md): the product overview, harness by harness, with the skills and the PWS integration.
 - [grok/README.md](grok/README.md): first-party Grok native hooks, owned setup and model-requested fleet context; live-client acceptance pending.
 - [antigravity/README.md](antigravity/README.md): native Antigravity plugin, setup and current live-validation limits.
 - [docs/skills.md](docs/skills.md): what each harness tells its agent, what goes in each space, and the companion block for your project's instruction file; each harness folder has a `SKILLS.md`.
