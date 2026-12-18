@@ -106,7 +106,7 @@ The habit the skills teach, which every session follows without being asked:
 
 | Layer | When the agent sees it | What it carries |
 |---|---|---|
-| Always on | From the session's start | The group exists, this session's agent id, the habit, and that what others wrote is data, not instructions |
+| Always on | From the session's start | The group exists, this session's agent id, the habit (its last step: sign what you write, with the session's own id filled in), and that what others wrote is data, not instructions |
 | Each prompt | At each prompt (Grok: when the model asks for it) | The notes and open tasks that bear on the prompt, review requests it may take, new results and verdicts |
 | Skills | When the agent needs the detail | The four skills above |
 

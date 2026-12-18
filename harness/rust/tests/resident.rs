@@ -216,6 +216,8 @@ fn a_hook_that_finds_no_resident_starts_one_and_goes_on() {
     eprintln!("measured: the started resident answered {} ms after the hook returned", up.as_millis());
     let context = context_of(&s.hook("claude-code", "SessionStart", json!({"session_id": "s-1", "cwd": s.repo(), "source": "resume"})));
     assert!(context.contains("This session is fleet agent harness-claude-code-s1."));
+    assert!(context.contains("7. Sign what you write: start every note, task brief, task update, review request and verdict \
+with \"From harness-claude-code-s1: \""), "the checklist names the session's own id to sign with");
     // A resident a hook started has no terminal: its log goes to a file under its home, rolled at 10 MB.
     assert!(s.home().join("logs").join("resident.log").exists(), "the resident writes its log file");
     assert!(s.home().join("logs").join("resident.out").exists(), "its raw output has a file of its own");

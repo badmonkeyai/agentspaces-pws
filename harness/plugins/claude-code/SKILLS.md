@@ -10,7 +10,7 @@ entries others can use.
 
 | File | What it gives the agent |
 |---|---|
-| [hooks/hooks.json](hooks/hooks.json) | The always-on context at `SessionStart` (the group, the session's agent id, and the working habit in six steps); the per-prompt lines at `UserPromptSubmit`; file notes and reservations before an edit; the `Stop` gate |
+| [hooks/hooks.json](hooks/hooks.json) | The always-on context at `SessionStart` (the group, the session's agent id, and the working habit in seven steps, the last one signing what it writes); the per-prompt lines at `UserPromptSubmit`; file notes and reservations before an edit; the `Stop` gate |
 | [.mcp.json](.mcp.json) | The `agentspaces` MCP server, whose instructions repeat the habit; its tools are `mcp__plugin_agentspaces_agentspaces__*` |
 | [skills/](skills/) | [agentspaces-coordinate](skills/agentspaces-coordinate/SKILL.md), [agentspaces-memory](skills/agentspaces-memory/SKILL.md), [agentspaces-delegate](skills/agentspaces-delegate/SKILL.md), [agentspaces-review](skills/agentspaces-review/SKILL.md) |
 

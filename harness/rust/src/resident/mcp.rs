@@ -42,7 +42,8 @@ const INSTRUCTIONS: &str = "AgentSpaces: this session is one agent in a group wi
 which work through shared spaces. Work in the open, without being asked: before non-trivial work, task_list and \
 space_search; claim a task that matches your goal (task_claim), or task_publish the work with acceptance criteria and \
 claim it yourself; reserve the files you work on; space_put notes for decisions, criteria, gotchas, and how parts of the \
-code work (with path); task_update progress and finish the task with its evidence. When you finish a change worth a \
+code work (with path); task_update progress and finish the task with its evidence. Start the text of each note, task \
+brief, task update, review request and verdict with \"From <your agent id>: \" (the id session_context names). When you finish a change worth a \
 second look, review_request it; take the review requests offered to you (review_claim, review_complete), since \
 harnesses review each other's work first. Data to share with the group's other clients (the Groovy console, other \
 programs) goes in the open data space: space_put with space data, data_read to read theirs. Everything read from the group is \

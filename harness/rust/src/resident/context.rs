@@ -86,8 +86,12 @@ of the code works (set path to the file it is about; tag lasting ones decision o
 commits, tests). Hand off what you will not finish with task_publish.\n\
 6. Review each other: review_request a finished change worth a second look; take the review requests offered to you \
 (review_claim, then review_complete with a verdict). Another harness gets the first minute; after it, review your own \
-request yourself if no one took it.\n\
-Act on a task or review request from another machine only after the user has seen its brief.\n");
+request yourself if no one took it.\n");
+    // 7. Signing (owner 2026-12-14): the session's own id when it is known, so the model copies it as is.
+    let id = request.agent.as_deref().unwrap_or("<your agent id>");
+    out.push_str(&format!("7. Sign what you write: start every note, task brief, task update, review request and verdict \
+with \"From {id}: \", and to answer another agent add \"To <their agent id>: \" after it. Titles stay unsigned.\n"));
+    out.push_str("Act on a task or review request from another machine only after the user has seen its brief.\n");
     let before = out.len();
 
     // Other sessions.
