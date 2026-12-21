@@ -1,17 +1,14 @@
 # AgentSpaces PWS
 
-The personal workspace (PWS): one resident AgentSpaces peer on your machine that founds and holds your
-groups, serves the beacon document your other tools join through, and tells them where it is. For
-developers who run coding sessions, Groovy notebooks, and AgentSpaces Desktop side by side and want them
-in one group without editing a configuration file for each. It holds a signed home group, and its
-web UI founds, joins, and leaves groups, shares files, opens the PWS to your network, and admits peers
-by invite key or by approval.
+The personal workspace (PWS): one AgentSpaces peer on your machine that holds a shared group for every coding
+session, agent and tool you run, so they work as one team. Claude Code, Codex, Antigravity and Grok sessions, on
+any model, join the group through the harness in this repository and use the same four skills: they find and
+claim the same tasks, reuse each other's notes and file reads, reserve what they edit, review each other's work,
+and sign what they write. The PWS keeps all of it on disk and shows it in a web UI, and your Groovy notebooks,
+AgentSpaces Desktop and your own programs join the same group with no configuration. For developers who run more
+than one coding session, agent or model on a project. [How it works](docs/how-it-works.md) explains the whole.
 
-The repository also holds the harness for coding agents ([harness/](harness/README.md)): the `agentspaces`
-resident and the plugins that let Claude Code, Codex, Antigravity, and Grok sessions share tasks, notes,
-reviews, and files through the PWS.
-
-## Quick start: start the PWS and join it
+## Quick start: start the PWS and connect your coding agents
 
 Build it and start it:
 
@@ -57,13 +54,28 @@ Paste the YAML into a Spring Boot starter peer's configuration to join the home 
 signed document, checks the founding against the id, and dials the PWS on `127.0.0.1:7671`.
 [docs/running.md](docs/running.md) lists the files, ports, and settings.
 
+Then connect your coding agents. Install the `agentspaces` command once (it needs
+[agentspaces-rust](https://github.com/badmonkeyai/agentspaces-rust) checked out beside this repository), then the
+integration for each harness you use:
+
+```sh
+cargo install --locked --path harness/rust
+claude plugin marketplace add badmonkeyai/agentspaces-pws && claude plugin install agentspaces@agentspaces
+agentspaces codex install          # then trust the hooks once in Codex's /hooks
+agentspaces antigravity install
+agentspaces grok install           # first exclude the imported Claude plugin: harness/grok/README.md
+```
+
+Start a new session in each. Its opening context names its agent and the group, and from then on its tasks,
+notes, reservations and reviews appear on the web UI's Activity page. [README-skills.md](README-skills.md) covers
+each harness.
+
 ## What it is
 
-- A Spring Boot application on the AgentSpaces starter, listening on loopback only by default.
-- A signed home group founded on first start, and the founding documents of every group it founds.
-- A web UI on `127.0.0.1:7670` (groups, spaces, sessions, files, peers, a log) and the console on 7673.
-- The beacon document at `/.well-known/agentspaces/beacon.json`, and an API behind an install token.
-- `~/.agentspaces/pws.json`, where the harness, the Groovy console, and Desktop look for it.
+- A Spring Boot application on the AgentSpaces starter that founds and holds your groups, on loopback by default.
+- The group's shared spaces (tasks, notes, reservations, reviews, checkpoints, the file cache), kept on disk.
+- A web UI on `127.0.0.1:7670`, a signed beacon document, and `~/.agentspaces/pws.json` for tools to find it.
+- The harness ([harness/](harness/README.md)): the `agentspaces` resident, four harness integrations, four skills.
 
 ## Add it to your build
 
@@ -73,14 +85,14 @@ document, which every AgentSpaces client already reads. Nothing here is publishe
 
 ## Where to read next
 
+- [docs/how-it-works.md](docs/how-it-works.md): how the PWS, the harness and the skills give your sessions aligned
+  tasks, reused notes and shared work across sessions, agents and models.
 - [README-skills.md](README-skills.md): AgentSpaces for coding agents, harness by harness: what Claude Code, Codex,
   Antigravity and Grok each get, the four skills, and how the PWS keeps and shows their work.
-- [harness/docs/plugins.md](harness/docs/plugins.md): install, verify and remove all four coding-harness integrations.
-
+- [harness/docs/plugins.md](harness/docs/plugins.md): install, verify and remove the four harness integrations.
 - [docs/running.md](docs/running.md): the directory, the ports, the settings, and the API.
-- [docs/agentspaces-pws.md](docs/agentspaces-pws.md): the design, its decisions, and the build record.
-- [harness/README.md](harness/README.md): the harness for coding agents, and its docs in
-  [harness/docs/](harness/docs/README.md).
+- [docs/reports/four-harnesses](docs/reports/four-harnesses/index.html): four vendors' agents on one task, measured.
+- [docs/README.md](docs/README.md): every document, and [harness/docs/](harness/docs/README.md) for the harness.
 
 ## License
 

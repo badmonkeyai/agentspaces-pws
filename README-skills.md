@@ -411,6 +411,8 @@ integration: the Claude Code plugin, then `agentspaces codex install`, `agentspa
 
 ## 9. Where to read next
 
+- [docs/how-it-works.md](docs/how-it-works.md): how the PWS, the harness and the skills give aligned tasking,
+  reused notes, and sharing across sessions, agents and models; what is enforced and what is asked.
 - [harness/docs/plugins.md](harness/docs/plugins.md): install, verify and remove each integration; every tool;
   attribution; troubleshooting.
 - [harness/docs/skills.md](harness/docs/skills.md): the instruction layers, what goes in each space, writing
