@@ -93,6 +93,10 @@ class UiAndApiTest {
                 Content content = fleet.group("home").provider(Content.TYPE).map(Content.class::cast).orElseThrow();
                 content.publish("a shared file".getBytes(), content.publishOptions().withName("notes.txt")
                         .withMediaType("text/plain"));
+                // A harness cache copy: the API names its kind and the file it copies, for the Files page to group.
+                content.publish("a cached copy".getBytes(), content.publishOptions().withName("App.java")
+                        .withAttrs(java.util.Map.of("harness.kind", "data", "harness.path", "src/App.java",
+                                "harness.session", "s-1")));
 
                 JsonNode groups = get("groups");
                 assertThat(groups).singleElement().satisfies(g -> {
@@ -129,6 +133,17 @@ class UiAndApiTest {
                 assertThat(get("groups/" + key + "/members").toString()).contains("\"self\":true").contains(clientPeer);
                 assertThat(get("groups/" + key + "/files").path("swarm").toString()).contains("\"name\":\"notes.txt\"")
                         .contains("\"bytes\":13");
+                await(() -> get("groups/" + key + "/files").path("swarm").toString().contains("App.java"));
+                JsonNode copy = null;
+                for (JsonNode row : get("groups/" + key + "/files").path("swarm")) {
+                    if ("App.java".equals(row.path("name").asText())) {
+                        copy = row;
+                    }
+                }
+                assertThat(copy).isNotNull();
+                assertThat(copy.path("kind").asText()).isEqualTo("data");
+                assertThat(copy.path("path").asText()).isEqualTo("src/App.java");
+                assertThat(copy.path("session").asText()).isEqualTo("s-1");
 
                 // A file shared under the file-share convention, as Desktop and the Groovy console share one.
                 Pdt clientPdt = client.getBean(Pdts.class).find("home").orElseThrow();

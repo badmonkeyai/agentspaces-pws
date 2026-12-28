@@ -287,6 +287,42 @@ async fn a_resident_moves_to_a_new_group_keeping_its_sessions() {
     let _ = resident.fleet().close().await;
 }
 
+/// A large cached file goes to the content swarm with the cache's lease, marked `harness.kind=data`; once no live
+/// cache entry names it, the sweep releases it, while a copy a live entry names stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cache_copy_on_the_swarm_is_released_once_no_entry_names_it() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{cache, join, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-cache-sweep");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "sweep"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, Settings::new(base.dir.join("h"))).unwrap();
+    let (session, _) = resident.register(SessionRequest { harness: "claude-code".into(), session_id: "c1".into(),
+        cwd: Some(base.repo()), ..Default::default() }).await.unwrap();
+    assert_eq!(cache::sweep_older_than(&resident, 0).await, 0, "nothing to do before the swarm starts");
+
+    let big = |seed: &str| format!("{seed}\n{}", "fn line() {}\n".repeat(2_000));
+    let gone = cache::cache_derived(&resident, &session, "summary:big-a.rs", &big("a"), None, None, None).await.unwrap();
+    let kept = cache::cache_derived(&resident, &session, "summary:big-b.rs", &big("b"), None, None, None).await.unwrap();
+    let (gone_root, kept_root) = (gone["root"].as_str().unwrap().to_string(), kept["root"].as_str().unwrap().to_string());
+    assert_eq!(gone["inline"], false, "over 16,384 characters goes to the swarm");
+    let content = resident.content_if_started().await.expect("publishing started the swarm");
+    let held = |root: &str| content.artifacts().iter().any(|a| a.manifest.root == root
+        && a.manifest.attrs.iter().flatten().any(|(k, v)| k == "harness.kind" && v == "data"));
+    assert!(held(&gone_root) && held(&kept_root));
+
+    // The first entry lapses (withdrawn here, as its lease would end); the sweep releases its copy only.
+    resident.cancel_as("harness-claude-code-c1", "data", &gone["id"].as_str().unwrap().into()).await.unwrap();
+    assert_eq!(cache::sweep_older_than(&resident, 0).await, 1);
+    assert!(!held(&gone_root), "the copy no entry names is released");
+    assert!(held(&kept_root), "the copy a live entry names stays");
+    assert_eq!(cache::sweep_older_than(&resident, 0).await, 0, "nothing more to release");
+    assert_eq!(cache::sweep(&resident).await, 0, "with the grace, a young copy is left alone");
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
 /// DS-06 (srad/durable-spaces.md section 3.3): a resident restarted on the same home, with nobody else in its
 /// group to pull from, comes back with what it held; `AGENTSPACES_DURABLE=0` (`durable: false`) turns that off.
 #[tokio::test(flavor = "multi_thread")]

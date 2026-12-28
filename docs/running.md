@@ -97,7 +97,8 @@ every space of a group is doing: sessions, tasks, review requests, reservations,
 space's newest entries), Groups
 (with each founding document), Spaces (each space's entries, newest first, with their values),
 Sessions (Claude Code, Codex, Antigravity CLI and Grok Build CLI sessions, their supported live activity, and their notes), Files (the
-file-share map Desktop and the Groovy console share into, and the content swarm), Peers (members and
+file-share map Desktop and the Groovy console share into; the content swarm, one row per file with its versions; and the
+harness's cache copies of large files, grouped by path, which the resident withdraws when their cache entries lapse), Peers (members and
 agent cards), and Log. Pages redraw when the log records a change, through Server-Sent Events, and
 poll every 5 s while the stream is down. The UI wears the Bad Monkey look (`web/site-template` in the
 AgentSpaces workspace): cream paper, ink borders, hard offset shadows, and DM Sans, DM Mono, and Space

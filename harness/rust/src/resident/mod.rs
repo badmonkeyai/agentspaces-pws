@@ -697,6 +697,13 @@ impl Resident {
         Ok(content)
     }
 
+    /// The content swarm when it has started over the current peer, without starting it.
+    pub async fn content_if_started(&self) -> Option<agentspaces::content::Content> {
+        let peer_id = self.fleet().peer().peer_id().to_string();
+        let held = self.content.lock().await;
+        held.as_ref().filter(|(id, _)| *id == peer_id).map(|(_, content)| content.clone())
+    }
+
     /// `GET /status`: the peer, the group, its members, and the spaces.
     pub async fn status(&self) -> Value {
         let fleet = self.fleet();
@@ -1139,11 +1146,18 @@ fn hex_sha256(text: &str) -> String {
 pub async fn run_ticker(resident: std::sync::Arc<Resident>, mut stop: tokio::sync::watch::Receiver<bool>) {
     let mut every = tokio::time::interval(resident.settings.tick);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The cache's copies on the content swarm are swept about once a minute.
+    let sweep_every = (60_000 / resident.settings.tick.as_millis().max(1)).max(1) as u64;
+    let mut ticks: u64 = 0;
     loop {
         tokio::select! {
             _ = every.tick() => {
                 resident.tick().await;
                 resident.flush_spaces().await;
+                ticks += 1;
+                if ticks % sweep_every == 0 {
+                    cache::sweep(&resident).await;
+                }
             }
             _ = stop.changed() => return,
         }

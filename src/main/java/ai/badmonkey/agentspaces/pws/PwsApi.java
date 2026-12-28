@@ -356,6 +356,15 @@ final class PwsApi {
             row.put("mediaType", manifest.mediaType() == null ? "" : manifest.mediaType());
             row.put("publisher", manifest.origin() == null ? "" : manifest.origin().value());
             row.put("created", Instant.ofEpochMilli(manifest.created()).toString());
+            // What the harness says about it: a cache copy (harness.kind data) and the file it copies, the session
+            // and repository it came from, so the page can tell copies from shared files and group versions.
+            java.util.Map<String, String> attrs = manifest.attrs() == null ? java.util.Map.of() : manifest.attrs();
+            for (String key : List.of("kind", "path", "session", "repo")) {
+                String value = attrs.get("harness." + key);
+                if (value != null) {
+                    row.put(key, value);
+                }
+            }
             content.get().describe(manifest.root()).ifPresent(d -> {
                 row.put("completeHolders", d.completeHolders());
                 row.put("partialHolders", d.partialHolders());

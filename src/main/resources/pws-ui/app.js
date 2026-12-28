@@ -182,6 +182,64 @@ function statusChip(status, extra) {
   return h("span", { class: "chip st-" + String(status || "").replace(/[^a-z]/g, "") }, status + (extra ? " " + extra : ""));
 }
 
+/** Items grouped by a key, in the order each key first appears (the API lists the newest first). */
+function grouped(items, keyOf) {
+  const groups = new Map();
+  for (const item of items) {
+    const k = keyOf(item);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(item);
+  }
+  return [...groups.entries()];
+}
+
+/** One version of a swarm file, for the list a grouped row opens. */
+function versionLine(f) {
+  return h("li", {}, h("span", { class: "id" }, short(f.root)), " ", bytes(f.bytes), ", ", when(f.created),
+    f.completeHolders != null ? ", " + f.completeHolders + " holder" + (f.completeHolders === 1 ? "" : "s") : "");
+}
+
+/** A file's versions as one row: the newest version's details, and every version behind a disclosure. */
+function versionsCell(label, versions) {
+  if (versions.length === 1) return h("td", {}, label, h("div", { class: "id muted" }, short(versions[0].root)));
+  return h("td", {}, h("details", {}, h("summary", {}, label, " ", h("span", { class: "chip" }, versions.length + " versions")),
+    h("ul", { class: "plain" }, versions.map(versionLine))));
+}
+
+/** The content swarm, split: files members published, grouped by name; the harness cache's copies, grouped by path. */
+function swarmSections(swarm) {
+  const copies = swarm.filter((f) => f.kind === "data");
+  const published = swarm.filter((f) => f.kind !== "data");
+  const out = [h("h2", {}, "Content swarm"),
+    h("p", { class: "muted" }, "Files members published to the swarm, one row per name; a file published again is a new version."),
+    table([["Name"], ["Size", "num"], ["Type"], ["Holders", "num"], ["Publisher"], ["Newest"]],
+      grouped(published, (f) => f.name || f.root).map(([name, versions]) => {
+        const f = versions[0];
+        return h("tr", {},
+          versionsCell(f.name ? h("strong", {}, f.name) : h("span", { class: "id" }, short(f.root)), versions),
+          h("td", { class: "num" }, bytes(f.bytes)), h("td", {}, f.mediaType),
+          h("td", { class: "num" }, String(f.completeHolders ?? "")),
+          h("td", {}, person(f.publisher)), h("td", {}, when(f.created)));
+      }))];
+  if (copies.length) {
+    const byPath = grouped(copies, (f) => f.path || f.name || f.root);
+    out.push(h("h2", {}, "Cache copies"),
+      h("p", { class: "muted" }, "Large files coding sessions read or edited, cached for the other sessions. A copy lives as long " +
+        "as its cache entry, an hour by default, and the harness withdraws it after that. " + copies.length + " copies of " +
+        byPath.length + " files."),
+      table([["File"], ["Size", "num"], ["Repository"], ["Newest"]],
+        byPath.map(([path, versions]) => {
+          const f = versions[0];
+          const label = h("span", {}, h("strong", {}, f.name || path),
+            f.path && f.path !== f.name ? h("div", { class: "id muted" }, f.path) : null);
+          return h("tr", {}, versionsCell(label, versions),
+            h("td", { class: "num" }, bytes(f.bytes)), h("td", { class: "id" }, f.repo ? f.repo.split("/").pop() : ""),
+            h("td", {}, when(f.created)));
+        })));
+  }
+  return out;
+}
+
 function bytes(n) {
   if (n == null) return "";
   if (n < 1024) return n + " B";
@@ -550,13 +608,7 @@ const pages = {
           h("td", {}, f.publisher ? person(f.publisher) : h("span", { class: "muted" }, "not in the swarm")),
           h("td", {}, f.heldHere ? "yes" : "no"),
           h("td", {}, h("a", { href: API + "groups/" + key + "/files/content?key=" + encodeURIComponent(f.key) }, "Download"))))),
-      h("h2", {}, "Content swarm"),
-      table([["Name"], ["Size", "num"], ["Type"], ["Holders", "num"], ["Publisher"], ["Shared"]],
-        files.swarm.map((f) => h("tr", {},
-          h("td", {}, f.name || h("span", { class: "id" }, short(f.root))),
-          h("td", { class: "num" }, bytes(f.bytes)), h("td", {}, f.mediaType),
-          h("td", { class: "num" }, String(f.completeHolders ?? "")),
-          h("td", {}, person(f.publisher)), h("td", {}, when(f.created)))))];
+      ...swarmSections(files.swarm)];
   },
 
   async "/peers"({ q }) {

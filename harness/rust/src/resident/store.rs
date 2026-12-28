@@ -18,6 +18,42 @@ use super::Resident;
 pub const DIR: &str = "spaces";
 /// A space file's suffix.
 pub const SUFFIX: &str = ".state";
+/// The first bytes of a copy written in parts: each part a delta of its own, under the frame cap (8 MiB) no
+/// decoder reads past. A copy without them is one delta, as every copy was before parts.
+pub const PARTS_MAGIC: &[u8] = b"ASDS-PARTS-1\n";
+/// The largest part, well under the frame cap.
+pub const PART_MAX: usize = 4 * 1024 * 1024;
+
+/// A copy's bytes: one delta when it fits in one part, else [`PARTS_MAGIC`] and each part as a big-endian
+/// 32-bit length and its bytes.
+pub fn encode_parts(parts: &[Vec<u8>]) -> Vec<u8> {
+    match parts {
+        [] => Vec::new(),
+        [one] => one.clone(),
+        many => {
+            let mut out = PARTS_MAGIC.to_vec();
+            for part in many {
+                out.extend_from_slice(&(part.len() as u32).to_be_bytes());
+                out.extend_from_slice(part);
+            }
+            out
+        }
+    }
+}
+
+/// The deltas in a copy [`encode_parts`] wrote; `None` when a part's length runs past the end.
+pub fn decode_parts(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let Some(mut rest) = bytes.strip_prefix(PARTS_MAGIC) else {
+        return Some(if bytes.is_empty() { Vec::new() } else { vec![bytes.to_vec()] });
+    };
+    let mut parts = Vec::new();
+    while !rest.is_empty() {
+        let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        parts.push(rest.get(4..4 + len)?.to_vec());
+        rest = &rest[4 + len..];
+    }
+    Some(parts)
+}
 
 /// What the store last wrote, by group id and space: the SHA-256 of each file.
 #[derive(Debug, Default)]
@@ -66,17 +102,24 @@ impl Store {
                 continue;
             };
             written.insert((group_id.clone(), space.clone()), sha2::Sha256::digest(&state).into());
-            if state.is_empty() {
-                continue; // the space held nothing when it was written
-            }
-            match fleet.peer().import_space(&space, state).await {
-                Some(applied) => {
-                    if applied > 0 {
-                        took += 1;
-                    }
-                    tracing::info!(space = %space, entries = applied, "space restored from its durable copy");
+            let Some(parts) = decode_parts(&state) else {
+                tracing::warn!(space = %space, file = %path.display(), "a durable copy is cut short; not restored");
+                continue;
+            };
+            let (mut applied, mut refused) = (0, 0);
+            for part in parts {
+                match fleet.peer().import_space(&space, part).await {
+                    Some(n) => applied += n,
+                    None => refused += 1,
                 }
-                None => tracing::warn!(space = %space, file = %path.display(), "a durable copy was not restored"),
+            }
+            if applied > 0 {
+                took += 1;
+            }
+            if refused > 0 {
+                tracing::warn!(space = %space, file = %path.display(), parts = refused, "parts of a durable copy were not restored");
+            } else {
+                tracing::info!(space = %space, entries = applied, "space restored from its durable copy");
             }
         }
         took
@@ -95,9 +138,10 @@ impl Store {
         names.extend(written.keys().filter(|(g, _)| *g == group_id).map(|(_, s)| s.clone()));
         let mut wrote = 0;
         for space in names.into_iter().filter(|n| plain(n)) {
-            let Some(state) = fleet.peer().export_space(&space).await else {
+            let Some(parts) = fleet.peer().export_space_parts(&space, PART_MAX).await else {
                 continue; // not held: nothing used it yet
             };
+            let state = encode_parts(&parts);
             let digest: [u8; 32] = sha2::Sha256::digest(&state).into();
             let key = (group_id.clone(), space.clone());
             if written.get(&key) == Some(&digest) {
@@ -149,6 +193,18 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_in_parts_round_trips_and_an_old_single_delta_still_reads() {
+        let parts = vec![b"one".to_vec(), b"two two".to_vec(), Vec::new(), b"3".to_vec()];
+        let bytes = encode_parts(&parts);
+        assert!(bytes.starts_with(PARTS_MAGIC));
+        assert_eq!(decode_parts(&bytes).unwrap(), parts);
+        assert_eq!(encode_parts(&[b"single".to_vec()]), b"single", "one part is written as the plain delta");
+        assert_eq!(decode_parts(b"single").unwrap(), vec![b"single".to_vec()], "an old copy reads as one part");
+        assert!(decode_parts(b"").unwrap().is_empty());
+        assert!(decode_parts(&bytes[..bytes.len() - 1]).is_none(), "a cut copy is refused");
+    }
 
     #[test]
     fn only_plain_names_become_files() {
