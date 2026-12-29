@@ -36,6 +36,7 @@ pub mod context;
 pub mod coord;
 pub mod created;
 pub mod data;
+pub mod files;
 pub mod checkpoint;
 pub mod reviews;
 pub mod usage;
@@ -424,6 +425,10 @@ pub struct Resident {
     content: Mutex<Option<(String, agentspaces::content::Content)>>,
     // The durable copy of the spaces ([`store`]).
     store: store::Store,
+    // The file history's pending writes and refs ([`files`]).
+    pub(crate) trees: files::Trees,
+    // The persistent data trees over the content swarm, and their durable node store, started with the swarm.
+    pdt: Mutex<Option<(String, agentspaces_pdt::Pdt, std::sync::Arc<agentspaces_pdt::FileNodes>)>>,
 }
 
 /// Why a session's agent went away.
@@ -466,6 +471,8 @@ impl Resident {
             state: Mutex::new(state),
             content: Mutex::new(None),
             store: store::Store::default(),
+            trees: files::Trees::default(),
+            pdt: Mutex::new(None),
         })
     }
 
@@ -689,12 +696,34 @@ impl Resident {
         std::fs::create_dir_all(&dir).map_err(|e| Fail::internal(format!("{}: {e}", dir.display())))?;
         let pieces = FilePieces::open(&dir, content::PIECE_QUOTA)
             .map_err(|e| Fail::internal(format!("the piece store {}: {e}", dir.display())))?;
-        let nodes = std::sync::Arc::new(agentspaces::wire::pdt::store::MemoryNodes::new());
-        let content = Content::start_with(peer.clone(), nodes, std::sync::Arc::new(pieces), ContentConfig::default())
+        // A durable node store: the file history's trees and blobs survive a restart (harness-file-history).
+        let node_dir = self.settings.home.join("content");
+        let nodes = std::sync::Arc::new(agentspaces_pdt::FileNodes::open(&node_dir)
+            .map_err(|e| Fail::internal(format!("the node store {}: {e}", node_dir.display())))?);
+        let content = Content::start_with(peer.clone(), nodes.clone(), std::sync::Arc::new(pieces), ContentConfig::default())
             .await
             .map_err(|e| Fail::internal(format!("the content swarm did not start: {e}")))?;
+        let pdt = agentspaces_pdt::Pdt::new(content.clone(), agentspaces_pdt::PdtConfig::default());
+        pdt.spawn_ticker(Duration::from_secs(5));
+        *self.pdt.lock().await = Some((peer.peer_id().to_string(), pdt, nodes));
         *held = Some((peer.peer_id().to_string(), content.clone()));
         Ok(content)
+    }
+
+    /// The persistent data trees over the current peer's content swarm, starting the swarm when needed.
+    pub async fn pdt(&self) -> Result<agentspaces_pdt::Pdt, Fail> {
+        if let Some((pdt, _)) = self.pdt_if_started().await {
+            return Ok(pdt);
+        }
+        self.content().await?;
+        self.pdt_if_started().await.map(|(pdt, _)| pdt).ok_or_else(|| Fail::internal("the trees did not start"))
+    }
+
+    /// The trees and their node store when the swarm has started over the current peer, without starting it.
+    pub async fn pdt_if_started(&self) -> Option<(agentspaces_pdt::Pdt, std::sync::Arc<agentspaces_pdt::FileNodes>)> {
+        let peer_id = self.fleet().peer().peer_id().to_string();
+        let held = self.pdt.lock().await;
+        held.as_ref().filter(|(id, _, _)| *id == peer_id).map(|(_, pdt, nodes)| (pdt.clone(), nodes.clone()))
     }
 
     /// The content swarm when it has started over the current peer, without starting it.
@@ -727,9 +756,37 @@ impl Resident {
             "pullRespsUnsolicited": c.listen.pull_resps_unsolicited,
             "framesReceived": c.frames_received, "reconnects": c.reconnects,
             "reconnectProbes": c.reconnect_probes, "seedPings": c.seed_pings,
+            "failbacks": c.failbacks, "failbackDials": c.failback_dials,
             "displacedDigestAnswers": c.displaced_digest_answers, "ignoredKinds": c.ignored_kinds,
-            "malformed": c.malformed,
+            "malformed": c.malformed, "filter": format!("{:?}", c.filter),
         });
+        if let Some(content) = self.content_if_started().await
+            && let Ok(k) = content.counters().await
+        {
+            out["content"] = json!({"treeWantsServed": k.tree_wants_served, "nodesServed": k.nodes_served,
+                "rejectsSent": k.rejects_sent, "holdingsWritten": k.holdings_written, "nodesFetched": k.nodes_fetched,
+                "treeMessagesDropped": k.tree_messages_dropped, "requestTimeouts": k.request_timeouts});
+        }
+        // The file-history trees this resident wrote: each ref's live heads, so a restart that lost them shows.
+        if let Some((pdt, _)) = self.pdt_if_started().await {
+            let mut trees = Vec::new();
+            for name in self.trees.refs(self).await {
+                let Ok(r) = pdt.map_ref(&name) else { continue };
+                let heads = r.heads().await.unwrap_or_default();
+                let s = r.stats().await;
+                // Whether each head's whole map reads here: the blobs are held from it after a restart.
+                let maps: Vec<Value> = heads.iter().map(|h| {
+                    match agentspaces::wire::pdt::champ::PMap::load(&**pdt.nodes(), &h.root).and_then(|m| m.items(&**pdt.nodes())) {
+                        Ok(items) => json!({"root": h.root, "files": items.len()}),
+                        Err(e) => json!({"root": h.root, "error": e.to_string()}),
+                    }
+                }).collect();
+                trees.push(json!({"ref": name, "heads": heads.len(),
+                    "issuers": heads.iter().map(|h| h.issuer.clone()).collect::<Vec<_>>(),
+                    "maps": maps, "headsIgnored": s.heads_ignored, "swaps": s.swaps}));
+            }
+            out["trees"] = Value::Array(trees);
+        }
         out
     }
 
@@ -1146,17 +1203,27 @@ fn hex_sha256(text: &str) -> String {
 pub async fn run_ticker(resident: std::sync::Arc<Resident>, mut stop: tokio::sync::watch::Receiver<bool>) {
     let mut every = tokio::time::interval(resident.settings.tick);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The cache's copies on the content swarm are swept about once a minute.
+    // The cache's copies on the content swarm are swept about once a minute, the file history collected every ten.
     let sweep_every = (60_000 / resident.settings.tick.as_millis().max(1)).max(1) as u64;
     let mut ticks: u64 = 0;
+    // The file history's coalesced writes land each second once they have waited their window.
+    let mut flusher = tokio::time::interval(Duration::from_secs(1));
+    flusher.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = flusher.tick() => {
+                files::flush(&resident, false).await;
+            }
             _ = every.tick() => {
                 resident.tick().await;
                 resident.flush_spaces().await;
                 ticks += 1;
-                if ticks % sweep_every == 0 {
+                if ticks.is_multiple_of(sweep_every) {
                     cache::sweep(&resident).await;
+                    files::hold_current(&resident).await;
+                }
+                if ticks.is_multiple_of(sweep_every * 10) {
+                    files::collect(&resident).await;
                 }
             }
             _ = stop.changed() => return,

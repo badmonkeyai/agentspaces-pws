@@ -4,16 +4,20 @@ Written for: developers wiring Claude Code, Codex, Antigravity CLI or Grok Build
 
 Use the [four-harness installation guide](plugins.md) for normal setup. The examples below are manual alternatives to plugin/setup activation; do not enable both copies. `agentspaces hook <harness> <event>` reads a native JSON payload on stdin and returns that client's response shape.
 
-## Lifecycle and output differences
+## How the clients differ
 
-| Client | Context delivery | End / compaction | Completion |
+| Client | How context reaches the model | Session end and compaction | Before the session stops |
 |---|---|---|---|
-| Claude Code | Opening/per-prompt/pre-edit `additionalContext` | SessionEnd retires; PreCompact snapshots | Stop block after unreported edits or unresolved changes review |
-| Codex | Opening/per-prompt/pre-edit context | SessionEnd retires; PreCompact snapshots | Stop block becomes a continuation prompt |
-| Antigravity | `injectSteps` on start/invocation; pre-edit reason | No native SessionEnd/PreCompact; presence expires, Stop snapshots | Native continue only for normal idle completion, never cancellation/error or an active continuation |
-| Grok 2.0.15 | Pre-edit `additionalContext`; rule requests MCP `session_context` for start/resume | SessionEnd retires; PreCompact snapshots | Native Stop block; failure/cancel snapshots only, shutdown Stop ignored |
+| Claude Code | `additionalContext` when the session opens, with each prompt, and before each edit. | `SessionEnd` retires the session. `PreCompact` writes a checkpoint. | The Stop hook holds the session back after edits it has not reported, or while a review of its changes is unresolved. |
+| Codex | Context when the session opens, with each prompt, and before each edit. | `SessionEnd` retires the session. `PreCompact` writes a checkpoint. | Codex turns the Stop hook's block into a prompt to continue. |
+| Antigravity | `injectSteps` when the session starts and on each model call, and a reason before each edit. | Antigravity has no `SessionEnd` or `PreCompact` hook. Presence expires with its lease, and Stop writes a checkpoint. | The plugin asks the model to continue only after a normal idle finish. It never does so after a cancellation or an error, or while a continuation is already active. |
+| Grok 2.0.15 | `additionalContext` before each edit. The rule asks the model to call the MCP tool `session_context` when a task starts or resumes. | `SessionEnd` retires the session. `PreCompact` writes a checkpoint. | The native Stop hook holds the session back. After a failure or a cancellation, the hook only writes a checkpoint. It ignores the Stop that Grok fires at shutdown. |
 
-Grok SessionStart/UserPromptSubmit stdout is not model context. Antigravity's six events and Grok's twelve events have their own payload keys and handlers; substituting `claude-code` command strings mislabels sessions. See [Antigravity](../antigravity/README.md) and [Grok](../grok/README.md) for shipped native configuration and fixture evidence.
+Grok does not pass the output of `SessionStart` or `UserPromptSubmit` to the model. Antigravity's six
+events and Grok's twelve events have their own payload keys and their own handlers. If you copy the
+`claude-code` command strings for them, the sessions get the wrong label. The
+[Antigravity](../antigravity/README.md) and [Grok](../grok/README.md) guides show the native configuration
+we ship and the captured payloads behind it.
 
 Handled session activity and MCP calls that resolve a caller renew its presence. A session idle for
 `agentspaces.harness.presence.lease` (5 minutes) drops out of other sessions' context until its next
@@ -82,6 +86,6 @@ default). Set `AGENTSPACES_DEBUG=1` to see why a hook printed nothing.
 | `AGENTSPACES_CAPABILITIES` | none | what the session offers, comma-separated: `review,implement` |
 | `AGENTSPACES_REPO` | resolved by the resident from `cwd` | the repository, when the resident cannot see `cwd` |
 | `AGENTSPACES_HOOK_BUDGET_MS` | `2000` | the most a hook run may take |
-| `AGENTSPACES_LIVE` | shares when the resident's switch is on | `0` suppresses live work reports; lifecycle/checkpoints continue; separate cache/MCP writes remain possible |
-| `AGENTSPACES_CACHE` | enabled | `0` skips automatic hook cache requests; resident/repo controls in [live.md](live.md#the-file-cache) govern cache storage |
+| `AGENTSPACES_LIVE` | shares when the resident's switch is on | `0` stops the live reports of prompts, turns, plans and edits. Session registration, heartbeats and checkpoints carry on, and the file cache and the model's own MCP writes still work |
+| `AGENTSPACES_CACHE` | enabled | `0` stops the hooks from asking the resident to cache files. The resident's and the repository's controls in [live.md](live.md#the-file-cache) decide what the cache stores |
 | `AGENTSPACES_STOP_NOTE` | enabled | `0` disables the native completion reminder where the adapter supports it |

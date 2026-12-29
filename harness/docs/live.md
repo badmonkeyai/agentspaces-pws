@@ -15,37 +15,39 @@ agentspaces live sessions
 agentspaces live activity
 ```
 
-`agentspaces live off` disables live reports at the resident. The choice is saved in `$AGENTSPACES_HOME/live.json`. Repository `.agentspaces/live.json` can set `{"share": false}` or restrict kinds, for example `{"share": ["plan", "edit"]}`. Launching a client with `AGENTSPACES_LIVE=0` suppresses its live work reports; lifecycle and supported compaction/checkpoint operations continue. These settings do not disable the independent file cache or voluntary MCP writes.
+`agentspaces live off` disables live reports at the resident. The choice is saved in `$AGENTSPACES_HOME/live.json`. Repository `.agentspaces/live.json` can set `{"share": false}` or restrict kinds, for example `{"share": ["plan", "edit"]}`. Launching a client with `AGENTSPACES_LIVE=0` stops its live reports of prompts, turns, plans and edits. Its session registration and heartbeats carry on, and so do its checkpoints and compaction hooks where the client has them. These settings leave the file cache on, and the model can still write through the MCP tools when it chooses to.
 
 ### What each client reports
 
 | Kind | Claude Code | Codex | Antigravity CLI | Grok Build CLI |
 |---|---|---|---|---|
-| `plan` | Approved plan and to-do/task steps where supported | `update_plan` | Not extracted | Not extracted |
-| `turn` | Final assistant message at Stop | Final assistant message at Stop | Not extracted | Supplied final message at a genuine turn Stop; shutdown Stop ignored |
-| `prompt` | UserPromptSubmit | UserPromptSubmit | `lastUserInput` at invocation 0 | Supplied UserPromptSubmit text |
-| `edit` | Direct edit/write/notebook tools before execution | Paths added, updated, deleted or moved by `apply_patch` | Attempted `write_file` / `edit_file` paths | Known native edit/write/patch paths; later outcomes update the attempted entry |
+| `plan` | The approved plan, and the to-do or task steps where the client has them. | `update_plan`. | Not reported. | Not reported. |
+| `turn` | The final assistant message at Stop. | The final assistant message at Stop. | Not reported. | The final message, when Grok supplies it, at the Stop that ends a real turn. The Stop at shutdown is ignored. |
+| `prompt` | `UserPromptSubmit`. | `UserPromptSubmit`. | `lastUserInput` on the turn's first model call (invocation 0). | The `UserPromptSubmit` text, when Grok supplies it. |
+| `edit` | The direct edit, write and notebook tools, before they run. | The paths `apply_patch` adds, updates, deletes or moves. | The paths of attempted `write_file` and `edit_file` calls. | The paths of known native edit, write and patch tools. The edit's outcome later updates the attempted entry. |
 
-An activity edit note contains paths and a short summary, not file text. It expires 30 minutes after the last edit. Each session has one current plan; prompt/turn entries last 24 hours. Text is redacted and entries are signed by the session's fleet agent. On shared groups, use the group's configured content key when you need encrypted content.
+An activity edit note holds paths and a short summary, without the file text. It expires 30 minutes after the session's last edit. Each session has one current plan, and prompt and turn entries last 24 hours. The resident redacts the text, and the session's fleet agent signs each entry. On a shared group, use the group's configured content key when you need the content encrypted.
 
 ### Reading other sessions' work
 
-Claude/Codex opening and per-prompt context include fleet activity, and pre-edit context warns about overlap. Antigravity injects native context at start/invocation and returns a pre-edit reason. Grok's rule requests `session_context` at task start/resume, with native pre-edit context as a separate channel. See [hooks.md](hooks.md) for completion behavior.
+In Claude Code and Codex, the context at the session's opening and with each prompt includes the fleet's activity, and the context before an edit warns about overlap. Antigravity injects its native context when the session starts and on each model call, and returns a reason before each edit. In Grok, the rule asks the model to call `session_context` when a task starts or resumes, and the hooks add their own context before each edit. [hooks.md](hooks.md) describes what each client does before a session stops.
 
-All four clients can read `live_sessions`, `live_activity`, `session_context` and the `agentspaces://live` resources through MCP. Discovery, connected tools and actual model use are separate acceptance checks; native guides record which client behaviors have been observed.
+All four clients can read `live_sessions`, `live_activity`, `session_context` and the `agentspaces://live` resources through MCP. A client finding the tools, the tools connecting, and the model using them are three separate checks. Each client's guide records which of its behaviours we have observed.
 
 ## The file cache
 
-The file cache is **on by default**, independently of the live switch. Supported read/edit hooks send paths to the resident, which reads eligible files and stores their text in the group's `data` space. A file can be cached before an edit as `source`, and afterward as `edited`; models can also store derived text with `cache_put` and inspect current/other versions with `cache_get`.
+The file cache is **on by default**, independently of the live switch. The read and edit hooks send file paths to the resident, which reads the eligible files and stores their text in the group's `data` space. The cache can hold a file before an edit as `source`, and after it as `edited`. A model can also store derived text with `cache_put`, and look at the current and other versions with `cache_get`.
 
-| Client | Automatic targets in the shipped hooks |
+| Client | What the shipped hooks cache on their own |
 |---|---|
-| Claude Code | Read results and known edit/write/notebook tools |
-| Codex | `apply_patch` paths before and after execution |
-| Antigravity | `write_file` / `edit_file` paths before and after execution |
-| Grok | Recognized edit/write/patch paths before and after execution, plus `read_file` results |
+| Claude Code | The results of `Read`, and the files of the known edit, write and notebook tools. |
+| Codex | The `apply_patch` paths, before and after the patch runs. |
+| Antigravity | The `write_file` and `edit_file` paths, before and after the call runs. |
+| Grok | The paths of the edit, write and patch tools it recognizes, before and after they run, and the results of `read_file`. |
 
-The cache does not intercept arbitrary shell reads/writes. Missing, unknown or truncated tool data limits automatic coverage. A failed edit hook does not prove a successful file change.
+The cache does not see reads or writes made from the shell. When a tool's data is missing, unknown or
+truncated, the hooks cache only what they can read. A failed edit hook does not show that the file
+changed.
 
 ### Cache controls
 

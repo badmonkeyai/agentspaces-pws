@@ -76,6 +76,12 @@ class SpaceStoreTest {
                         "kept decision", "the PWS keeps this through a restart", List.of(), List.of(), null, null,
                         null, null), Lease.of(Duration.ofHours(1)));
                 await(() -> entries(url, token, key) == 1);
+                // A file published to the content swarm: its manifest lives in the swarm's own space.
+                ai.badmonkey.agentspaces.content.Content content = client.getBean(AgentSpaces.class).group("home")
+                        .provider(ai.badmonkey.agentspaces.content.Content.TYPE)
+                        .map(ai.badmonkey.agentspaces.content.Content.class::cast).orElseThrow();
+                content.publish("kept through a restart".getBytes(), content.publishOptions().withName("kept.txt"));
+                await(() -> swarm(url, token, key).contains("kept.txt"));
             }
             // DS-05: written within a few looks, owner-only, then left alone while the space does not change.
             await(() -> Files.isRegularFile(file) && Files.size(file) > 0);
@@ -102,6 +108,7 @@ class SpaceStoreTest {
             System.out.println("measured: the PWS held its notes again " + ready + " ms after start was called");
             assertThat(page.path("total").asInt()).as("restored before any member is heard from").isEqualTo(1);
             assertThat(page.toString()).contains("kept decision");
+            assertThat(swarm(again.url(), token(), key)).as("the swarm's file list is kept too").contains("kept.txt");
         } finally {
             again.close();
         }
@@ -123,6 +130,10 @@ class SpaceStoreTest {
 
     private String token() throws Exception {
         return Files.readString(dir.resolve("pws/token")).strip();
+    }
+
+    private static String swarm(String url, String token, String key) throws Exception {
+        return get(url, token, "groups/" + key + "/files").path("swarm").toString();
     }
 
     private static int entries(String url, String token, String key) throws Exception {

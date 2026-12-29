@@ -373,6 +373,31 @@ final class PwsApi {
         return result;
     }
 
+    /** The harness file history (harness-file-history): repositories, current files, a file's versions, a text. */
+    com.fasterxml.jackson.databind.JsonNode repos(AgentSpaces.GroupContext context, String id, String view, String path,
+                                                  String version, int limit) {
+        ai.badmonkey.agentspaces.pdt.Pdt pdt = pdts.apply(context.name()).orElseThrow(() ->
+                new IllegalStateException("the group " + context.name() + " has no persistent trees"));
+        if (id == null) {
+            return FileHistory.repos(pdt);
+        }
+        return switch (view == null ? "files" : view) {
+            case "files" -> FileHistory.files(pdt, id);
+            case "history" -> FileHistory.history(pdt, id, required(path, "path"), Math.max(1, Math.min(limit, 500)));
+            case "text" -> FileHistory.text(pdt, context.provider(Content.TYPE).filter(Content.class::isInstance)
+                    .map(Content.class::cast).orElseThrow(() -> new IllegalStateException("no content swarm")),
+                    id, required(path, "path"), version);
+            default -> throw new IllegalArgumentException("no such view: " + view);
+        };
+    }
+
+    private static String required(String value, String name) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " is required");
+        }
+        return value;
+    }
+
     ObjectNode log(String day, String kind, String group, String actor, String text) {
         LocalDate date = day == null || day.isBlank() ? null : LocalDate.parse(day);
         ObjectNode out = JSON.createObjectNode();

@@ -109,6 +109,8 @@ Every coding session here is an agent in an AgentSpaces group. Without being ask
 
 - before non-trivial work, `space_search` the area and `task_list` the repository; claim a task that matches
   (`task_claim`), or `task_publish` the work with acceptance criteria and claim it yourself;
+- reuse before you redo: finished tasks' results, published artifacts (`list_content`), and the file cache
+  (`cache_get`) often hold what you were about to produce;
 - `reserve` the files you change, and `release` them when done;
 - the moment you settle a decision, hit a gotcha, or learn how something works, `space_put` a short note
   (tag lasting ones `decision` or `howto`, and set `path` when it is about one file);

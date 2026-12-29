@@ -305,6 +305,13 @@ final class PwsHttp implements SmartLifecycle {
                     send(exchange, 200, api.members(context));
                     return;
                 }
+                case "repos" -> {
+                    String id = parts.length >= 4 ? parts[3] : null;
+                    String view = parts.length >= 5 ? parts[4] : null;
+                    int limit = Integer.parseInt(query.getOrDefault("limit", "100"));
+                    send(exchange, 200, api.repos(context, id, view, query.get("path"), query.get("version"), limit));
+                    return;
+                }
                 case "cards" -> {
                     send(exchange, 200, api.cards(context));
                     return;

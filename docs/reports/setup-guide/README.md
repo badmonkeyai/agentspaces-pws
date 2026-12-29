@@ -1,7 +1,5 @@
 # setup-guide
 
-Written for: anyone editing the setup guide.
-
 [`index.html`](index.html) is the step-by-step guide to running the PWS on a development machine and connecting
 Claude Code, Codex, Antigravity and Grok to it. Its commands come from [CONTRIBUTING.md](../../../CONTRIBUTING.md),
 [running.md](../../running.md) and the [harness documents](../../../harness/docs/README.md); keep them in step when
@@ -15,5 +13,4 @@ those change.
 - **The terminal blocks** are pasted from `target/guide-transcripts.json` (HTML-escaped). The ids in them change
   with every run.
 
-To check the layout after an edit, render it headless and look:
-`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --window-size=1300,9000 --screenshot=page.png file://$PWD/index.html`.
+To check the layout after an edit, render it headless as [the reports README](../README.md) shows.

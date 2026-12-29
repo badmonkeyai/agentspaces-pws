@@ -108,12 +108,23 @@ class PwsConfiguration {
                 properties.getLog().getRetention(), properties.getLog().getEvery(), pdtsOf(pdts), events);
     }
 
+    /** The keeper of the harness file history (srad/developer-tools/harness-file-history.md, D6). */
+    @Bean
+    FileHistoryKeeper fileHistoryKeeper(AgentSpaces fleet,
+                                        org.springframework.beans.factory.ObjectProvider<ai.badmonkey.agentspaces.spring.Pdts> pdts,
+                                        @org.springframework.beans.factory.annotation.Value("${pws.file-history.every:15s}")
+                                        java.time.Duration every) {
+        return new FileHistoryKeeper(fleet, pdtsOf(pdts), every);
+    }
+
     /** The durable copy of every space (srad/durable-spaces.md); absent when {@code pws.durable.enabled=false}. */
     @Bean
     @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "pws.durable.enabled",
             havingValue = "true", matchIfMissing = true)
-    SpaceStore spaceStore(PwsProperties properties, AgentSpaces fleet, PeerNode node) {
-        return new SpaceStore(properties.resolvedDirectory().spaces(), fleet, node, properties.getDurable().getEvery());
+    SpaceStore spaceStore(PwsProperties properties, AgentSpaces fleet, PeerNode node,
+                          org.springframework.beans.factory.ObjectProvider<ai.badmonkey.agentspaces.spring.Pdts> pdts) {
+        return new SpaceStore(properties.resolvedDirectory().spaces(), fleet, node, properties.getDurable().getEvery(),
+                pdtsOf(pdts));
     }
 
     static java.util.function.Function<String, java.util.Optional<ai.badmonkey.agentspaces.pdt.Pdt>> pdtsOf(

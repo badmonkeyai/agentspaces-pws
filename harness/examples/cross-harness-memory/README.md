@@ -19,5 +19,6 @@ hook and MCP files directly.
 3. Run `./run.sh`, or `CODEX=skip ./run.sh` to write the Codex-side note with the CLI, as a Codex
    session would, and run only the Claude Code half.
 
-The Codex half follows Codex's documented `exec` and `-c` flags, but it has not been run on the build
-machine, which has no Codex installed.
+The Codex half follows Codex's documented `exec` and `-c` flags. The same flow, a Codex session sharing notes
+through the `agentspaces` MCP server for another vendor's session to read, last ran on 12 December 2026 in
+[the four-harness report](../../../docs/reports/four-harnesses/index.html).

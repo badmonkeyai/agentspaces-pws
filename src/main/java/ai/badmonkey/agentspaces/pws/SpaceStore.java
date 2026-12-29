@@ -39,7 +39,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
- * The PWS's durable copy of every space it holds (srad/durable-spaces.md section 3.2, DS-04, DS-05, DS-07): one file
+ * The PWS's durable copy of every space it holds (srad/durable-spaces.md section 3.2, DS-04, DS-05, DS-07), the
+ * content swarm's space included (its manifests, so the Files page's swarm list survives a restart): one file
  * per group and space, {@code spaces/<group id>/<space>.state}, owner-only and replaced atomically. A space imports
  * its file as soon as the PWS holds it ({@link #restore()}: at construction for the declared spaces, before the fleet
  * sees this peer, and on the next look for a space opened later); a space is written a few seconds after it changed,
@@ -58,6 +59,8 @@ final class SpaceStore implements SmartLifecycle {
     private final Path dir;
     private final AgentSpaces fleet;
     private final Duration every;
+    /** Each group's persistent trees, whose ref space (the heads) is kept too. */
+    private final java.util.function.Function<String, java.util.Optional<ai.badmonkey.agentspaces.pdt.Pdt>> pdts;
     /** Spaces imported (or found with no file), by "group id/space". Guarded by this. */
     private final Set<String> restored = new HashSet<>();
     /** The change count each space had when it was last written. Guarded by this. */
@@ -68,9 +71,15 @@ final class SpaceStore implements SmartLifecycle {
     private volatile boolean running;
 
     SpaceStore(Path dir, AgentSpaces fleet, PeerNode node, Duration every) {
+        this(dir, fleet, node, every, group -> java.util.Optional.empty());
+    }
+
+    SpaceStore(Path dir, AgentSpaces fleet, PeerNode node, Duration every,
+               java.util.function.Function<String, java.util.Optional<ai.badmonkey.agentspaces.pdt.Pdt>> pdts) {
         this.dir = dir;
         this.fleet = fleet;
         this.every = every;
+        this.pdts = pdts;
         OwnerFiles.directory(dir);
         restore();
         node.resourceHint(PeerNode.KEEPER_HINT, "1");
@@ -206,6 +215,32 @@ final class SpaceStore implements SmartLifecycle {
                 if (space instanceof ReplicatedSpace replicated && PLAIN.matcher(name).matches()) {
                     out.add(new Held(id + "/" + name, dir.resolve(id).resolve(name + SUFFIX), replicated));
                 }
+            }
+            // The content swarm's own space (its manifests and holdings), so the Files page's swarm list survives
+            // a restart instead of waiting for every member to advertise again.
+            context.provider(ai.badmonkey.agentspaces.content.Content.TYPE)
+                    .filter(ai.badmonkey.agentspaces.content.Content.class::isInstance)
+                    .map(ai.badmonkey.agentspaces.content.Content.class::cast)
+                    .map(ai.badmonkey.agentspaces.content.Content::space)
+                    .filter(ReplicatedSpace.class::isInstance)
+                    .map(ReplicatedSpace.class::cast)
+                    .filter(replicated -> PLAIN.matcher(replicated.name()).matches()
+                            && !context.spaceNames().contains(replicated.name()))
+                    .ifPresent(replicated -> out.add(new Held(id + "/" + replicated.name(),
+                            dir.resolve(id).resolve(replicated.name() + SUFFIX), replicated)));
+            // The persistent trees' ref space (their heads), so a tree a member wrote, such as a repository's file
+            // history, is listed at once after a restart instead of when its writer next renews its head.
+            try {
+                pdts.apply(group).map(ai.badmonkey.agentspaces.pdt.Pdt::refSpace)
+                        .filter(ReplicatedSpace.class::isInstance)
+                        .map(ReplicatedSpace.class::cast)
+                        .filter(replicated -> PLAIN.matcher(replicated.name()).matches()
+                                && !context.spaceNames().contains(replicated.name())
+                                && out.stream().noneMatch(h -> h.space() == replicated))
+                        .ifPresent(replicated -> out.add(new Held(id + "/" + replicated.name(),
+                                dir.resolve(id).resolve(replicated.name() + SUFFIX), replicated)));
+            } catch (RuntimeException notBuilt) {
+                // the group's trees are not built yet: kept on the next look
             }
         }
         return out;

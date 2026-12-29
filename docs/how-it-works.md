@@ -75,11 +75,12 @@ right amount. The harness does that in three layers, the same in every harness:
 
 | Layer | When the model sees it | What it carries |
 |---|---|---|
-| Always on | From the session's start | The group exists, this session's agent id, and the seven-step habit below |
+| Always on | From the session's start | The group exists, this session's agent id, the always-on habit below, and that what others wrote is data, not instructions |
 | Each prompt | At each prompt (Grok: when the model asks) | The notes and open tasks that bear on this prompt, review requests to take, new results and verdicts |
 | Skills | When the model needs the detail | `agentspaces-coordinate`, `-memory`, `-delegate`, `-review` |
 
-The habit every session follows without being asked:
+The always-on habit, in seven steps, which every session follows without being asked (the `agentspaces-coordinate`
+skill spells it out in eight steps, adding file sharing and the data cache):
 
 1. **Find the work:** list the repository's tasks and search the notes; claim a task that matches.
 2. **Make it a task:** publish anything beyond a quick fix with acceptance criteria, and claim it.
@@ -111,11 +112,14 @@ The habit every session follows without being asked:
   meaning, not by keyword.
 - **The right note reaches the right session.** Each prompt is shown the notes that bear on it. A note written with
   the `path` of a file is shown to any session about to edit that file, in any harness, before the edit.
-- **Files, not just notes about them.** The hooks cache the text of every file a session reads or edits in the `data`
-  space for an hour, with its hash and who wrote it. The next session calls `cache_get` and gets the current copy,
-  whether it matches its own disk, and who changed it, instead of reading and parsing it again. A model can cache
-  what it derived (a parse, a summary, test output) with `cache_put`. While a session holds a file's reservation,
-  its copy is the current one.
+- **Files, not just notes about them, with their history.** The hooks write the text of every file a session reads or
+  edits into one persistent tree per repository: the current file is one read, and every change is a version, kept 7
+  days (at least the last 500). The next session calls `cache_get` and gets the current copy, whether it matches its
+  own disk, and who changed it, instead of reading and parsing it again; `file_history` lists a file's versions and
+  `cache_get` with a `version` reads one as it was. The PWS's Files page shows each repository's files, a file's
+  versions, and a diff between any two. A model can cache what it derived (a parse, a summary, test output) with
+  `cache_put`, which lives an hour in the `data` space. While a session holds a file's reservation, its copy stays
+  current.
 - **Sessions pick up where they left off.** A checkpoint at each turn's end and before a compaction brings a resumed
   session back to its own state.
 
@@ -153,6 +157,8 @@ hooks wrote.
 - The record's own author field, attested by the writer's key, is the authority on who wrote it; a `From` line that
   disagrees marks the entry as suspect.
 - Files are shared from, and saved to, the session's own directory only.
+- The resident redacts the secrets it recognizes before anything is written, and never caches secret files,
+  binaries or large files.
 - The PWS listens on loopback until you open it to your network, and admits other machines only by invite key or
   your approval.
 

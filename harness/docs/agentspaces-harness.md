@@ -97,20 +97,16 @@ Section 12 is unchanged.
 
 ## 1. Summary
 
-A developer today runs several coding agents, Claude Code, Codex, Copilot CLI,
-Cursor, OpenCode, Kiro, on one machine and in hosted environments, and each
-keeps its own memory, its own task list, and its own idea of what the others
-are doing. AgentSpaces gives processes a shared, leased, signed, replicated
-space with discovery, work allocation, and crash recovery. This plan connects
-the two: a resident **daemon** that is a fleet peer on the developer's
-machine (or a team server), one **local HTTP API** over it, a **CLI** that
-hook scripts call, an **MCP server** the harnesses' models call, a
-**supervisor** that drives headless harnesses as fleet workers over the Agent
-Client Protocol, and one **plugin** per harness that packages the hooks,
-skills, and MCP configuration in that harness's format. The fleet also moves
-the large things coding agents produce: diffs, test logs, build outputs,
-datasets, recordings, and transcripts. These travel as **artifacts** on the
-0.5.0 content swarm, fetched from every daemon that holds them.
+The harness connects four coding agents, Claude Code, Codex, Antigravity CLI and Grok Build CLI, to an AgentSpaces
+group through one Rust command, `agentspaces`. Its resident is the fleet peer on the developer's machine and gives
+each coding session its own fleet agent; its hook handlers run at each harness's lifecycle events; its MCP server
+gives the models the tools; and an installer per harness wires them in. Tasks, notes, reservations, reviews,
+checkpoints and a file cache live in the group's spaces, and large files travel as artifacts on the content swarm.
+[plugins.md](plugins.md) covers installation and [resident.md](resident.md) the resident.
+
+The table below is the original plan of 2026-10-08, kept as the historical record that sections 2 to 13 cite by
+feature number (D1 to D12). It names the daemon, the Node CLI and the harnesses the plan considered; the build
+delivered the Rust resident and the four harnesses above.
 
 | Feature | What it gives a developer running coding agents |
 | --- | --- |

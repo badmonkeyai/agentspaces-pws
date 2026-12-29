@@ -162,6 +162,12 @@ a[aria-current="true"] { font-weight: 700; color: var(--ink); text-decoration-th
 pre { background: var(--white); color: var(--ink); border: 1.5px solid var(--ink); padding: 12px 14px; overflow: auto;
   max-height: 360px; font-size: 12.5px; line-height: 1.55; margin: 8px 0; }
 details > summary { cursor: pointer; font-weight: 600; }
+/* the file history's text and diff (Files, Repositories) */
+pre.file-text, pre.diff { max-height: 640px; }
+pre.diff span { display: block; white-space: pre-wrap; }
+pre.diff .diff-add { background: var(--mint-soft); }
+pre.diff .diff-del { background: var(--red-soft); color: var(--red); }
+pre.diff .diff-skip { color: var(--muted); font-style: italic; }
 details > summary:hover { color: var(--green); }
 details.connect { margin-top: 10px; }
 details.connect h3 { margin-top: 14px; }

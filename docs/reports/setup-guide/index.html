@@ -8,7 +8,7 @@
 <link rel="icon" href="../svg/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../css/bad-monkey.css">
 <link rel="stylesheet" href="../css/report.css">
 <style>
@@ -35,10 +35,10 @@
   .note-box strong { font-family: var(--mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; display: block; margin-bottom: 4px; }
 </style>
 </head>
-<body>
+<body class="report">
 <header class="topbar">
   <div class="wrap nav">
-    <a class="brand" href="#top" aria-label="Back to the top of the guide">
+    <a class="brand" href="../index.html" aria-label="All reports">
       <img class="mark" src="../svg/bm-logo.svg" alt="">
       <div class="brand-text">Bad Monkey<span>Intelligent software, wild ideas.</span></div>
     </a>
@@ -49,16 +49,15 @@
       <a href="#check">Check it works</a>
       <a href="#trouble">Troubleshooting</a>
     </nav>
-    <a class="button small" href="../index.html">ALL REPORTS <span>↗</span></a>
+    <a class="button small" href="../index.html">ALL REPORTS</a>
   </div>
 </header>
 <main id="top">
 
 <section class="page-hero">
   <div class="wrap">
-    <div class="eyebrow">AgentSpaces personal workspace · setup guide</div>
-    <h1>Your coding agents,<br><em>in one group, on your machine.</em></h1>
-    <p class="lede">This guide sets up the AgentSpaces personal workspace (PWS) on a development machine and connects your coding agents to it: Claude Code, Codex, Antigravity and Grok. When you finish, every session you open shares its tasks, notes, file reservations and reviews with the others through the PWS, and the PWS's web pages show what they are all doing. It takes about half an hour, most of it the first build.</p>
+    <h1>Set up the personal workspace and your coding agents</h1>
+    <p class="lede">This guide sets up the AgentSpaces personal workspace (PWS) on a development machine and connects your coding agents to it: Claude Code, Codex, Antigravity and Grok. When you finish, every session you open shares its tasks, notes, file reservations and reviews with the others through the PWS, and the PWS's web pages show what they are all doing. It takes about half an hour, most of it the first build. Everything runs on your machine: every page and command below is on loopback, and nothing leaves the machine unless you open the PWS to your network.</p>
     <div class="jump" aria-label="Steps">
       <a href="#start">1 · Before you start</a><a href="#build">2 · Build</a><a href="#pws">3 · Run the PWS</a><a href="#signin">4 · Sign in</a>
       <a href="#resident">5 · The resident</a><a href="#harnesses">6 · Your agents</a><a href="#check">7 · Check it works</a>
@@ -67,31 +66,9 @@
   </div>
 </section>
 
-<!-- ============================================================ WHAT -->
-<section class="band lav"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">What you are setting up</div>
-      <h2>Three pieces,<br>all local.</h2>
-    </div>
-    <p>Nothing leaves your machine unless you open the PWS to your network. Every page and command below is on loopback.</p>
-  </div>
-  <div class="grid3">
-    <div class="box"><span class="k">The PWS</span><h4>One peer that keeps your groups</h4><p>A small Java service, on <code class="inline">127.0.0.1:7670</code>. It founds a signed home group, keeps every space on disk, serves the beacon document your other programs join through, and has web pages that show what is happening.</p></div>
-    <div class="box"><span class="k">The resident</span><h4>The <code class="inline">agentspaces</code> command</h4><p>One per machine. Your agents' hooks start it; it joins the PWS's home group and writes for every coding session as that session's own signed agent.</p></div>
-    <div class="box lav"><span class="k">The plugins</span><h4>Hooks, tools and skills</h4><p>One per coding agent: hooks that tell the agent about the group and keep its checkpoints, an MCP server with the tools (tasks, notes, reservations, reviews), and four skills that teach the working habit.</p></div>
-  </div>
-</div></section>
-
-<!-- ============================================================ START -->
-<section class="section" id="start"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">01 · Before you start</div>
-      <h2>What you need,<br>side by side.</h2>
-    </div>
-    <p>Until AgentSpaces 0.8.0 is on Maven Central, the PWS builds against sibling checkouts of the libraries it uses.</p>
-  </div>
+<section class="report-section" id="start"><div class="wrap">
+  <h2>1. Before you start</h2>
+  <div class="prose"><p>Until AgentSpaces 0.8.0 is on Maven Central, the PWS builds against sibling checkouts of the libraries it uses.</p></div>
   <ul class="checklist">
     <li><strong>macOS or Linux.</strong> The PWS runs as a launchd agent on macOS or a systemd user unit on Linux.</li>
     <li><strong>Java 21 and Maven</strong> for the PWS, <strong>Rust 1.99 or newer</strong> (with <code class="inline">cargo</code>) for the <code class="inline">agentspaces</code> command.</li>
@@ -112,15 +89,9 @@ mvn -f agentspaces-bootstrap/pom.xml -pl bootstrap,spring-boot-autoconfigure -am
 mvn -f agentspaces-beacon/pom.xml -pl beacon -am install -DskipTests</code></pre></div>
 </div></section>
 
-<!-- ============================================================ BUILD -->
-<section class="section" id="build"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">02 · Build</div>
-      <h2>One jar,<br>one command.</h2>
-    </div>
-    <p>The harness's records come first: the PWS reads them to show your agents' sessions and tasks.</p>
-  </div>
+<section class="report-section" id="build"><div class="wrap">
+  <h2>2. Build</h2>
+  <div class="prose"><p>The harness's records come first: the PWS reads them to show your agents' sessions and tasks.</p></div>
   <div class="code"><div class="code-head"><span>from workspace/agentspaces-pws/</span><span class="lang">BASH</span></div><pre><code data-lang="bash">mvn -q -f harness/pom.xml -pl records -am install -DskipTests   # the harness records the PWS reads
 mvn -q package -DskipTests                                       # target/agentspaces-pws-0.8.0-exec.jar
 cargo install --locked --path harness/rust                       # the agentspaces command, into ~/.cargo/bin</code></pre></div>
@@ -131,15 +102,9 @@ cp target/agentspaces-pws-0.8.0-exec.jar ~/.agentspaces/bin/agentspaces-pws.jar
 agentspaces --help | head -3</code></pre></div>
 </div></section>
 
-<!-- ============================================================ PWS -->
-<section class="section" id="pws"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">03 · Run the PWS</div>
-      <h2>Start it once,<br>then at every login.</h2>
-    </div>
-    <p>The first start founds your home group and writes <code class="inline">~/.agentspaces/pws</code>; every program on the machine then finds the PWS through <code class="inline">~/.agentspaces/pws.json</code>.</p>
-  </div>
+<section class="report-section" id="pws"><div class="wrap">
+  <h2>3. Run the PWS</h2>
+  <div class="prose"><p>The first start founds your home group and writes <code class="inline">~/.agentspaces/pws</code>; every program on the machine then finds the PWS through <code class="inline">~/.agentspaces/pws.json</code>.</p></div>
   <p class="prose">Start it in a terminal the first time, to see what it prints:</p>
   <div class="term"><div class="term-head">java -jar ~/.agentspaces/bin/agentspaces-pws.jar</div><pre>AgentSpaces PWS 0.8.0 is up
 
@@ -179,14 +144,9 @@ java -jar ~/.agentspaces/bin/agentspaces-pws.jar service status</code></pre></di
 </div></section>
 
 <!-- ============================================================ SIGN IN -->
-<section class="section" id="signin"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">04 · Sign in</div>
-      <h2>A link that works<br>once, for a minute.</h2>
-    </div>
-    <p>The pages answer only on loopback, and only to you: the PWS never prints its token or a sign-in link on its own.</p>
-  </div>
+<section class="report-section" id="signin"><div class="wrap">
+  <h2>4. Sign in</h2>
+  <div class="prose"><p>The pages answer only on loopback, and only to you: the PWS never prints its token or a sign-in link on its own.</p></div>
   <div class="code"><div class="code-head"><span>open the web pages</span><span class="lang">BASH</span></div><pre><code data-lang="bash">java -jar ~/.agentspaces/bin/agentspaces-pws.jar open</code></pre></div>
   <p class="prose">That prints a sign-in link good for one minute and opens it in your browser; the session lasts 12 hours. You can also paste the install token from <code class="inline">~/.agentspaces/pws/token</code> into the sign-in page:</p>
   <figure class="shot narrow"><img src="img/signin.png" alt="The PWS sign-in page: a field for the install token and a sign-in button." loading="lazy">
@@ -195,15 +155,9 @@ java -jar ~/.agentspaces/bin/agentspaces-pws.jar service status</code></pre></di
     <figcaption>Home: your groups, the members of home, this PWS's addresses, and the configuration another AgentSpaces program joins with. The theme button at the top right switches the colour scheme.</figcaption></figure>
 </div></section>
 
-<!-- ============================================================ RESIDENT -->
-<section class="section" id="resident"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">05 · The resident</div>
-      <h2>Started for you,<br>by the first hook.</h2>
-    </div>
-    <p>You rarely start it yourself. The first hook of the first coding session starts <code class="inline">agentspaces resident</code>, and it joins the PWS's home group.</p>
-  </div>
+<section class="report-section" id="resident"><div class="wrap">
+  <h2>5. The resident</h2>
+  <div class="prose"><p>You rarely start it yourself. The first hook of the first coding session starts <code class="inline">agentspaces resident</code>, and it joins the PWS's home group.</p></div>
   <p class="prose">After your first session (next step), <code class="inline">agentspaces status</code> shows the resident, its group, and each coding session it speaks for:</p>
   <div class="term"><div class="term-head">agentspaces status</div><pre>resident unix:/Users/you/.agentspaces/resident.sock
 peer     zHH3huGEHYokZsmkw3CcMsnK1XVMB9hNDSb2LVJ94QwV3
@@ -218,31 +172,25 @@ sessions 2
   </ul>
 </div></section>
 
-<!-- ============================================================ HARNESSES -->
-<section class="band green" id="harnesses"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">06 · Your agents</div>
-      <h2>One install<br>per coding agent.</h2>
-    </div>
-    <p>Each gets the same four skills and the same tools. Install the ones you use, then start a new session in each.</p>
-  </div>
+<section class="report-section" id="harnesses"><div class="wrap">
+  <h2>6. Your agents</h2>
+  <div class="prose"><p>Each gets the same four skills and the same tools. Install the ones you use, then start a new session in each.</p></div>
   <div class="harness-grid">
-    <div class="box" id="claude"><span class="k">Claude Code</span><h4>A plugin from this repository</h4>
+    <div class="box" id="claude"><h3>Claude Code: a plugin from this repository</h3>
       <div class="code"><div class="code-head"><span>install</span><span class="lang">BASH</span></div><pre><code data-lang="bash">claude plugin marketplace add badmonkeyai/agentspaces-pws
 claude plugin install agentspaces@agentspaces</code></pre></div>
       <p>To let the agent use the tools without asking each time, add <code class="inline">"mcp__plugin_agentspaces_agentspaces__*"</code> to <code class="inline">permissions.allow</code> in <code class="inline">~/.claude/settings.json</code>. In a session, <code class="inline">/mcp</code> lists <code class="inline">plugin:agentspaces:agentspaces</code> as connected.</p></div>
-    <div class="box" id="codex"><span class="k">Codex</span><h4>One command writes it all</h4>
+    <div class="box" id="codex"><h3>Codex: one command writes it all</h3>
       <div class="term" style="margin-top:12px"><div class="term-head">agentspaces codex install --dry-run</div><pre>would update /Users/you/.codex/hooks.json
 would update /Users/you/.codex/config.toml
 would update the 4 skills in /Users/you/.agents/skills</pre></div>
       <p>Then <code class="inline">agentspaces codex install</code>, and <strong>trust the hooks once in Codex's <code class="inline">/hooks</code></strong>: Codex runs a changed hook only after you trust it again. The installer approves the AgentSpaces tools, so <code class="inline">codex exec</code> can call them.</p></div>
-    <div class="box" id="antigravity"><span class="k">Antigravity</span><h4>A native plugin</h4>
+    <div class="box" id="antigravity"><h3>Antigravity: a native plugin</h3>
       <div class="code"><div class="code-head"><span>install</span><span class="lang">BASH</span></div><pre><code data-lang="bash">agentspaces antigravity install --dry-run
 agentspaces antigravity install
 agentspaces antigravity status</code></pre></div>
       <p>The plugin installs to <code class="inline">~/.gemini/config/plugins/agentspaces</code>, with an always-on rule and the four skills. After an upgrade of <code class="inline">agentspaces</code>, uninstall with the old binary first, then install with the new one.</p></div>
-    <div class="box" id="grok"><span class="k">Grok</span><h4>Native hooks and a rule</h4>
+    <div class="box" id="grok"><h3>Grok: native hooks and a rule</h3>
       <div class="code"><div class="code-head"><span>install</span><span class="lang">BASH</span></div><pre><code data-lang="bash">agentspaces grok install --dry-run
 agentspaces grok install
 agentspaces grok status</code></pre></div>
@@ -251,15 +199,9 @@ agentspaces grok status</code></pre></div>
   <p class="prose" style="margin-top:26px">Each harness folder in the repository has a <code class="inline">SKILLS.md</code> that lists exactly what it installs and how its agent is told about the group; <a href="https://github.com/badmonkeyai/agentspaces-pws/blob/main/harness/docs/skills.md">harness/docs/skills.md</a> covers what goes in each space.</p>
 </div></section>
 
-<!-- ============================================================ CHECK -->
-<section class="section" id="check"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">07 · Check it works</div>
-      <h2>Ask two agents<br>for real work.</h2>
-    </div>
-    <p>Give two sessions a task each in the same repository, without mentioning AgentSpaces, and watch the PWS's pages. The screenshots are from a demo workspace with a Claude Code and a Codex session in one repository.</p>
-  </div>
+<section class="report-section" id="check"><div class="wrap">
+  <h2>7. Check it works</h2>
+  <div class="prose"><p>Give two sessions a task each in the same repository, without mentioning AgentSpaces, and watch the PWS's pages. The screenshots are from a demo workspace with a Claude Code and a Codex session in one repository.</p></div>
   <figure class="shot"><img src="img/activity.png" alt="The Activity page: counts of sessions, open tasks, tasks in progress, review requests, reservations and spaces; the two sessions with their last turns; the tasks and review requests with their state; live work; and each space's newest entries." loading="lazy">
     <figcaption><strong>Activity</strong> is the page to keep open. It shows who is working, the tasks with their state (open, claimed, a progress percentage, or the result), review requests and their verdicts, live work, and each space's newest entries with who wrote them, most recently written first.</figcaption></figure>
   <figure class="shot"><img src="img/sessions.png" alt="The Sessions page: the Codex and Claude Code sessions, each with its live activity: turns, edits, plans and prompts." loading="lazy">
@@ -279,15 +221,9 @@ harness-claude-code-6f1c2a9e              4        7  Note 1, SpaceInfo 1, Task 
 harness-codex-thr7d41                     3        7  Note 1, Progress 1, Reservation 1</pre></div>
 </div></section>
 
-<!-- ============================================================ PROJECT -->
-<section class="band lav" id="project"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">08 · Your project</div>
-      <h2>Tell the agents<br>it is part of the work.</h2>
-    </div>
-    <p>The plugins tell every session about the group. A few lines in your project's own instruction file make the habit part of how that project is built.</p>
-  </div>
+<section class="report-section" id="project"><div class="wrap">
+  <h2>8. Your project</h2>
+  <div class="prose"><p>The plugins tell every session about the group. A few lines in your project's own instruction file make the habit part of how that project is built.</p></div>
   <p class="prose">Add this to <code class="inline">CLAUDE.md</code> for Claude Code, or <code class="inline">AGENTS.md</code> for Codex:</p>
   <div class="code"><div class="code-head"><span>CLAUDE.md or AGENTS.md</span><span class="lang">TEXT</span></div><pre><code data-lang="text">## Working through AgentSpaces, by default
 
@@ -305,15 +241,9 @@ Every coding session here is an agent in an AgentSpaces group. Without being ask
 The `agentspaces-coordinate` skill has the detail.</code></pre></div>
 </div></section>
 
-<!-- ============================================================ TROUBLE -->
-<section class="section" id="trouble"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">09 · Troubleshooting</div>
-      <h2>When something<br>does not show up.</h2>
-    </div>
-    <p>Set <code class="inline">AGENTSPACES_DEBUG=1</code> for a hook's details; the resident logs to <code class="inline">~/.agentspaces/logs/resident.log</code>.</p>
-  </div>
+<section class="report-section" id="trouble"><div class="wrap">
+  <h2>9. Troubleshooting</h2>
+  <div class="prose"><p>Set <code class="inline">AGENTSPACES_DEBUG=1</code> for a hook's details; the resident logs to <code class="inline">~/.agentspaces/logs/resident.log</code>.</p></div>
   <table class="ctable">
     <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
     <tbody>
@@ -329,15 +259,9 @@ The `agentspaces-coordinate` skill has the detail.</code></pre></div>
   </table>
 </div></section>
 
-<!-- ============================================================ REMOVE -->
-<section class="section" id="remove"><div class="wrap">
-  <div class="section-title">
-    <div>
-      <div class="eyebrow">10 · Removing it</div>
-      <h2>Each piece<br>comes back out.</h2>
-    </div>
-    <p>The installers back up the files of yours they change, and the uninstallers take out what they put in.</p>
-  </div>
+<section class="report-section" id="remove"><div class="wrap">
+  <h2>10. Removing it</h2>
+  <div class="prose"><p>The installers back up the files of yours they change, and the uninstallers take out what they put in.</p></div>
   <div class="code"><div class="code-head"><span>uninstall</span><span class="lang">BASH</span></div><pre><code data-lang="bash">claude plugin uninstall agentspaces@agentspaces
 agentspaces codex uninstall
 agentspaces antigravity uninstall
@@ -356,8 +280,8 @@ java -jar ~/.agentspaces/bin/agentspaces-pws.jar service uninstall</code></pre><
     </div>
     <div class="footer-links">
       <a href="../index.html">All reports</a>
-      <a href="https://github.com/badmonkeyai/agentspaces-pws" target="_blank" rel="noopener">agentspaces-pws ↗</a>
-      <a href="https://github.com/badmonkeyai/AgentSpaces" target="_blank" rel="noopener">AgentSpaces ↗</a>
+      <a href="https://github.com/badmonkeyai/agentspaces-pws" target="_blank" rel="noopener">agentspaces-pws</a>
+      <a href="https://github.com/badmonkeyai/AgentSpaces" target="_blank" rel="noopener">AgentSpaces</a>
     </div>
   </div>
 </footer>

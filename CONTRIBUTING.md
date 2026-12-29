@@ -7,7 +7,7 @@ This repository holds the personal workspace (PWS): a Spring Boot application on
 starter that founds and holds one developer's groups, serves their beacon document, and gives them a
 loopback web UI. The space API, peering, signed founding, and the wire live in the
 [AgentSpaces core repository](https://github.com/badmonkeyai/agentspaces). The harness records the
-Sessions page reads live in [agentspaces-harness](https://github.com/badmonkeyai/agentspaces-harness).
+Sessions page reads live in this repository's [`harness/`](harness/README.md), in `harness/records`.
 The design this code cites by requirement ("PWS-N-04") and section ("section 10.5") is
 [docs/agentspaces-pws.md](docs/agentspaces-pws.md).
 

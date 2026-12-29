@@ -1,10 +1,20 @@
 # Antigravity harness
 
-Native Google Antigravity integration for the shared `agentspaces` binary. This folder owns the native plugin, payload/output adapter, setup component and the hook fixtures. The shared binary reuses the existing resident, MCP bridge, tasks, notes, reservations, artifacts and reviews.
+This folder adds native Google Antigravity support to the shared `agentspaces` binary, so an Antigravity
+CLI session joins the same fleet as Claude Code, Codex and Grok sessions. It holds four things:
+
+- the native Antigravity plugin;
+- the adapter that reads Antigravity's hook payloads and writes the answers Antigravity expects;
+- the setup commands;
+- the hook payloads we captured, as test fixtures.
+
+Everything else is shared with the other harnesses: the resident, the MCP bridge, and the tasks, notes,
+reservations, artifacts and reviews.
 
 ## Build and install
 
-From the repository root, build and install the binary, then install the plugin into the Antigravity CLI (`agy`):
+From the repository root, build and install the binary, then install the plugin into the Antigravity CLI
+(`agy`):
 
 ```sh
 cargo install --locked --path harness/rust
@@ -13,47 +23,96 @@ agentspaces antigravity install
 agentspaces antigravity status
 ```
 
-Installation stages the plugin under `$AGENTSPACES_HOME/antigravity/packages/<digest>/` (the normal AgentSpaces home by default), runs `agy plugin validate --strict` on it, and installs it with `agy plugin install`, which copies it to `~/.gemini/config/plugins/agentspaces`. A receipt records the package digest, the client version and the plugin's name, path and source as `agy plugin list --json` reports them. Installing again is idempotent; a plugin named `agentspaces` without our receipt, an unfamiliar list response, or a modified staged file fails with a diagnostic. No user configuration is rewritten directly. Dry run writes nothing and starts no process.
+The install works in three steps:
 
-A new build of the plugin has a new digest: uninstall with the old binary first (`agentspaces antigravity uninstall`), then replace the binary and install the new package. Uninstall removes only our plugin and its receipt; disabling the plugin in Antigravity does not make it look foreign.
+1. It stages the plugin under `$AGENTSPACES_HOME/antigravity/packages/<digest>/`, in the normal
+   AgentSpaces home by default.
+2. It runs `agy plugin validate --strict` on the staged plugin.
+3. It installs the plugin with `agy plugin install`, which copies it to
+   `~/.gemini/config/plugins/agentspaces`.
 
-Validate the package by hand with:
+A receipt records the package digest, the client version, and the plugin's name, path and source as
+`agy plugin list --json` reports them. Running the install again changes nothing. The install stops with
+a diagnostic in three cases: a plugin named `agentspaces` exists without our receipt, `agy plugin list`
+answers in an unfamiliar shape, or someone changed a staged file. Setup never rewrites your configuration
+directly. A dry run writes nothing and starts no process.
+
+Each new build of the plugin has a new digest. To upgrade, uninstall with the old binary first
+(`agentspaces antigravity uninstall`), then replace the binary and install the new package. Uninstall
+removes only our plugin and its receipt. A plugin you disabled in Antigravity still counts as ours.
+
+To validate the package by hand:
 
 ```sh
 agy plugin validate --strict harness/antigravity/plugin
 ```
 
-## Behavior and limits
+## What each hook does
 
-| Native event | AgentSpaces behavior |
+| Native event | What AgentSpaces does |
 |---|---|
-| SessionStart | Register `antigravity-<conversationId>`, heartbeat, and inject the fleet context |
-| PreInvocation | Heartbeat and inject changed fleet context. On a turn's first model call (`invocationNum` 0) the prompt goes to the resident as Claude Code's and Codex's `UserPromptSubmit` does: shared only when live sharing allows, redacted, and answered with the notes, tasks and results that bear on it, which are injected too |
-| PreToolUse | Report attempted direct `write_file`/`edit_file` paths (reserving the file); return overlap and file context with the normal client permissions (`allow`, never auto-approve) |
-| PostToolUse / PostInvocation | Heartbeat; no claim that an attempted edit succeeded |
-| Stop | Write the session's checkpoint; a bounded continuation reminder only for normal idle completion (`NO_TOOL_CALL`, fully idle, no continuation active) |
+| SessionStart | Registers the session as `antigravity-<conversationId>`, sends a heartbeat, and injects the fleet context |
+| PreInvocation | Sends a heartbeat and injects the fleet context when it has changed. On a turn's first model call (`invocationNum` 0), it sends the prompt to the resident, as Claude Code's and Codex's `UserPromptSubmit` hooks do. The resident shares the prompt only when live sharing allows it, redacts it, and answers with the notes, tasks and results that bear on it. The hook injects those too |
+| PreToolUse | Reports the paths of attempted direct `write_file` and `edit_file` calls, and reserves those files. It returns overlap warnings and the file's context with the client's normal permissions: `allow`, which never approves a tool automatically |
+| PostToolUse, PostInvocation | Sends a heartbeat. It does not claim that an attempted edit succeeded |
+| Stop | Writes the session's checkpoint. It adds one continuation reminder only when the turn ended normally and idle: `NO_TOOL_CALL`, fully idle, and no continuation already active |
 
-The payload's `cwd` sets the repository, because plugin commands run from the plugin directory. Several workspace roots without a `cwd` stay unscoped. Missing or malformed inputs and an unavailable resident return the quiet native response. `AGENTSPACES_LIVE=0` sends heartbeats only (no prompt, no edit). Activity reports omit file contents, final answers and transcripts; the payload's `transcriptPath` is never read. The separate file cache can read and share file text on edits; its controls are independent of live sharing. See [cache controls](../docs/live.md#the-file-cache). Shell writes need explicit reservations.
+`AGENTSPACES_STOP_NOTE=0` turns the Stop reminder off.
 
-MCP uses `agentspaces mcp --harness antigravity`. Unambiguous process ancestry or a unique project session identifies a conversation; when several conversations share a process, calls fall back to a separate bridge-scoped session rather than the newest conversation. `SessionStart` fires once per conversation, not when a conversation is resumed in a new process, so a resumed conversation keeps its first registration. There is no SessionEnd or pre-compaction hook: presence expires by lease.
+### Repository, sharing and identity
+
+Plugin commands run from the plugin's own folder, so the payload's `cwd` field sets the repository. When
+a payload has several workspace roots and no `cwd`, the session has no repository. When an input is
+missing or malformed, or the resident is unavailable, the hook returns Antigravity's quiet response.
+
+`AGENTSPACES_LIVE=0` limits the hooks to heartbeats, with no prompts and no edits. Activity reports never
+include file contents, final answers or transcripts, and the hooks never read the payload's
+`transcriptPath`. The separate file cache can read and share file text on edits, and it has its own
+controls, apart from live sharing; see [cache controls](../docs/live.md#the-file-cache). A write from the
+shell needs an explicit reservation.
+
+The MCP server runs as `agentspaces mcp --harness antigravity`. The bridge identifies a conversation by
+an unambiguous process ancestry, or by the only session in the project. When several conversations share
+a process, their calls go to a separate bridge-scoped session; the bridge never guesses the newest
+conversation.
+
+`SessionStart` fires once per conversation. It does not fire again when a conversation resumes in a new
+process, so a resumed conversation keeps its first registration. Antigravity has no SessionEnd hook and no
+hook before compaction, so a session's presence ends when its lease expires.
 
 ## Verification and troubleshooting
 
-Check `agentspaces antigravity status` and `agy plugin list --json`, then confirm the enabled plugin and tools in `/mcp`. A validation pass or receipt does not prove a connected MCP server, delivered context or model adoption. For missing context/Stop routes, [upgrade and restart the resident](../docs/resident.md#upgrading-the-resident). Keep ownership/digest diagnostics and modified files for inspection; the installer does not overwrite foreign packages.
+Check `agentspaces antigravity status` and `agy plugin list --json`, then confirm the enabled plugin and
+its tools in `/mcp`. A passing validation or a receipt shows the package is in place. It does not show
+that the MCP server connected, that the context reached the model, or that the model uses the tools.
+
+When the resident does not know the routes for session context or for Stop, it is running an older build;
+[upgrade and restart the resident](../docs/resident.md#upgrading-the-resident). Keep the ownership and
+digest diagnostics, and any changed files, for inspection. The installer never overwrites a package it
+does not own.
 
 ```sh
 agentspaces antigravity uninstall --dry-run
 agentspaces antigravity uninstall
 ```
 
-Uninstall retains immutable staged bytes so existing client processes can still reference them. See the [shared troubleshooting table](../docs/plugins.md#troubleshooting) for PATH, resident and group issues.
+Uninstall keeps the staged files, which never change, so client processes that still use them keep
+working. For PATH, resident and group problems, see the
+[shared troubleshooting table](../docs/plugins.md#troubleshooting).
 
-## Validation status
+## What we have checked
 
-Checked against the Antigravity CLI `agy` 1.5.30 on 2026-12-12:
+We checked the plugin against the Antigravity CLI `agy` 1.5.30 on 2026-12-12:
 
 - `agy plugin validate --strict` passes with no findings.
-- A throwaway plugin captured every hook's real payload; [fixtures/](fixtures/README.md) holds them with ids and paths replaced, and the adapter's tests normalize each one. The field names the adapter reads (`conversationId`, `cwd`, `workspacePaths`, `toolCall.name`, `toolCall.args.Path`, `invocationNum`, `lastUserInput`, `terminationReason`, `fullyIdle`, `continuationActive`) are as observed.
+- A throwaway plugin captured every hook's real payload. [fixtures/](fixtures/README.md) holds them with
+  ids and paths replaced, and the adapter's tests normalize each one. The fields the adapter reads
+  (`conversationId`, `cwd`, `workspacePaths`, `toolCall.name`, `toolCall.args.Path`, `invocationNum`,
+  `lastUserInput`, `terminationReason`, `fullyIdle`, `continuationActive`) match what we observed.
 - `agy plugin list --json` answers an array of `{name, enabled, version, source, path, skills}`.
 
-Not yet observed with this plugin installed: how the client renders injected context and the Stop continuation, the MCP tools in `/mcp`, whether the model uses the skills unprompted, two conversations in one process, and an Antigravity task, artifact and review exchanged with Claude Code or Codex. The App/IDE and remote agents are not certified. The shared gate is `../verify.sh`.
+With this plugin installed, we have not yet observed how the client shows the injected context and the
+Stop reminder, the MCP tools in `/mcp`, whether the model uses the skills unprompted, two conversations in
+one process, or an Antigravity session exchanging a task, an artifact and a review with Claude Code or
+Codex. The Antigravity desktop app, the IDE and remote agents are not certified. The shared gate is
+`../verify.sh`.

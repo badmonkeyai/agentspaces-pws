@@ -134,6 +134,8 @@ impl Store {
         };
         let mut names: BTreeSet<String> = resident.settings().spaces.all().into_iter().collect();
         names.extend(super::created::names(resident).await);
+        // the file history's heads, so a restarted resident knows its trees before any member answers it
+        names.insert(super::files::REF_SPACE.to_string());
         let mut written = self.written.lock().await;
         names.extend(written.keys().filter(|(g, _)| *g == group_id).map(|(_, s)| s.clone()));
         let mut wrote = 0;

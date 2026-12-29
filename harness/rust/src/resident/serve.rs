@@ -197,6 +197,7 @@ async fn serve(env: &Env) -> Result<(), String> {
     resident.close().await;
     let _ = ticker.await;
     let _ = watch.await;
+    super::files::flush(&resident, true).await;
     resident.flush_spaces().await;
     #[cfg(unix)]
     let _ = unix.await;

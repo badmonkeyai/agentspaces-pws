@@ -182,6 +182,91 @@ function statusChip(status, extra) {
   return h("span", { class: "chip st-" + String(status || "").replace(/[^a-z]/g, "") }, status + (extra ? " " + extra : ""));
 }
 
+/** A line diff of two texts (LCS), as rows of [op, line]: " " same, "-" only in the older, "+" only in the newer. */
+function lineDiff(older, newer) {
+  const a = older.split("\n"), b = newer.split("\n");
+  if (a.length * b.length > 4_000_000) return null;
+  const w = b.length + 1, len = new Uint32Array((a.length + 1) * w);
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      len[i * w + j] = a[i] === b[j] ? len[(i + 1) * w + j + 1] + 1 : Math.max(len[(i + 1) * w + j], len[i * w + j + 1]);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { out.push([" ", a[i]]); i++; j++; }
+    else if (len[(i + 1) * w + j] >= len[i * w + j + 1]) out.push(["-", a[i++]]);
+    else out.push(["+", b[j++]]);
+  }
+  while (i < a.length) out.push(["-", a[i++]]);
+  while (j < b.length) out.push(["+", b[j++]]);
+  return out;
+}
+
+/** The diff rows with unchanged runs folded to three lines of context around each change. */
+function diffView(rows) {
+  const keep = rows.map((r, i) => r[0] !== " " || rows.slice(Math.max(0, i - 3), i + 4).some((x) => x[0] !== " "));
+  const lines = [];
+  let skipped = 0;
+  rows.forEach((r, i) => {
+    if (!keep[i]) { skipped++; return; }
+    if (skipped) { lines.push(h("span", { class: "diff-skip" }, "\u2026 " + skipped + " unchanged line" + (skipped === 1 ? "" : "s") + "\n")); skipped = 0; }
+    lines.push(h("span", { class: r[0] === "+" ? "diff-add" : r[0] === "-" ? "diff-del" : "" }, r[0] + " " + r[1] + "\n"));
+  });
+  if (skipped) lines.push(h("span", { class: "diff-skip" }, "\u2026 " + skipped + " unchanged line" + (skipped === 1 ? "" : "s") + "\n"));
+  return h("pre", { class: "diff" }, lines);
+}
+
+/**
+ * The harness file history (harness-file-history): each repository tree, its current files, and a file's versions,
+ * with one version's text and a diff against another.
+ */
+async function repoSections(key, q) {
+  const repos = await api("groups/" + key + "/repos").catch(() => []);
+  const repo = q.get("repo"), file = q.get("file");
+  const out = [h("h2", {}, "Repositories"),
+    h("p", { class: "muted" }, "The current files coding sessions read or edited, one tree per repository. Every version is kept 7 days, " +
+      "at least the last 500. Pick a file to see its versions and compare two."),
+    table([["Repository"], ["Files", "num"], ["Harnesses"], ["Newest change"]], repos.map((r) => h("tr", {},
+      h("td", {}, h("a", { href: link("/files", { group: key, repo: r.id }), "aria-current": r.id === repo ? "true" : null },
+        h("span", { class: "id" }, r.id))),
+      h("td", { class: "num" }, String(r.files ?? "")),
+      h("td", {}, (r.harnesses || []).map((x) => h("span", { class: "chip" }, x))),
+      h("td", {}, r.newest ? when(r.newest) : (r.error ? h("span", { class: "muted" }, "loading") : "")))))];
+  if (!repo) return out;
+  const files = await api("groups/" + key + "/repos/" + repo + "/files").catch(() => []);
+  out.push(h("h3", {}, "Current files"),
+    table([["File"], ["Size", "num"], ["Last change"], ["By"], ["When"]], files.map((f) => h("tr", {},
+      h("td", {}, h("a", { href: link("/files", { group: key, repo, file: f.path }), "aria-current": f.path === file ? "true" : null }, f.path)),
+      h("td", { class: "num" }, bytes(f.size)), h("td", {}, h("span", { class: "chip" }, f.kind)),
+      h("td", {}, f.harness), h("td", {}, when(f.at))))));
+  if (!file) return out;
+  const versions = await api("groups/" + key + "/repos/" + repo + "/history?limit=200&path=" + encodeURIComponent(file)).catch(() => []);
+  const shown = q.get("a") || (versions[0] && versions[0].version) || "";
+  const against = q.get("b") || "";
+  const at = (v) => link("/files", { group: key, repo, file, a: v, b: against });
+  out.push(h("h3", {}, file + ": " + versions.length + " version" + (versions.length === 1 ? "" : "s")),
+    table([["When"], ["Kind"], ["By"], ["Size", "num"], ["Show"], ["Compare"]], versions.map((v) => h("tr", {},
+      h("td", {}, when(v.at)), h("td", {}, h("span", { class: "chip" }, v.kind)),
+      h("td", {}, v.harness, h("div", { class: "id muted" }, short(v.session))), h("td", { class: "num" }, bytes(v.size)),
+      h("td", {}, v.version === shown ? h("b", {}, "shown") : h("a", { href: at(v.version) }, "Show")),
+      h("td", {}, v.version === shown ? "" : v.version === against ? h("b", {}, "compared") :
+        h("a", { href: link("/files", { group: key, repo, file, a: shown, b: v.version }) }, "Compare with shown"))))));
+  if (!shown) return out;
+  const text = (v) => api("groups/" + key + "/repos/" + repo + "/text?path=" + encodeURIComponent(file) + "&version=" + encodeURIComponent(v));
+  const one = await text(shown).catch((e) => ({ error: String(e.message || e) }));
+  if (one.error) { out.push(h("p", { class: "empty" }, "That version's text is not available here yet: " + one.error)); return out; }
+  if (against) {
+    const two = await text(against).catch(() => null);
+    const older = two && new Date(two.at) <= new Date(one.at) ? two : one, newer = older === one ? two : one;
+    const rows = two ? lineDiff(older.text, newer.text) : null;
+    out.push(h("h3", {}, "Changes from " + when(older.at) + " to " + when(newer.at)),
+      rows ? diffView(rows) : h("p", { class: "empty" }, "Too large to compare here; download both versions instead."));
+  } else {
+    out.push(h("h3", {}, "As of " + when(one.at) + (one.truncated ? " (first 2 MiB)" : "")), h("pre", { class: "file-text" }, one.text));
+  }
+  return out;
+}
+
 /** Items grouped by a key, in the order each key first appears (the API lists the newest first). */
 function grouped(items, keyOf) {
   const groups = new Map();
@@ -594,8 +679,9 @@ const pages = {
       if (res.ok) { say("Shared " + json.name + "."); render(); } else { say(json.error || res.statusText); }
     } } }, h("label", { for: "share-file" }, "File, at most 64 MiB", input), h("button", { type: "submit" }, "Share with the group"));
     return [h("h1", {}, "Files"),
-      h("p", { class: "lede" }, "Files members shared. Every member that fetches a file also serves it."),
+      h("p", { class: "lede" }, "The files coding sessions work on, with their history, and the files members shared. Every member that fetches a file also serves it."),
       h("form", { class: "filters" }, picker),
+      ...await repoSections(key, q),
       h("h2", {}, "Shared files"),
       h("p", { class: "muted" }, "The group's file-share map, which Desktop, the Groovy console, and Rust peers share into. Files travel unsealed: every member can read them."),
       share,

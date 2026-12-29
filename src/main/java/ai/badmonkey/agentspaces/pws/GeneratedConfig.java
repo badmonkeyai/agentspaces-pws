@@ -67,6 +67,10 @@ final class GeneratedConfig {
                 // No group the PWS holds has a content key yet, and group-key sealing without one is none;
                 // phase 2n, which brings invites and content keys, sets group-key for keyed groups.
                 .append("    sealing: none\n")
+                // the harness file history keeps 500 versions or 7 days, whichever keeps more (harness-file-history D2)
+                .append("    retain:\n")
+                .append("      versions: 500\n")
+                .append("      age: 7d\n")
                 .append("    store:\n")
                 .append("      store: file\n")
                 .append("      path: ").append(quote(dir.root().resolve("pdt"))).append('\n')

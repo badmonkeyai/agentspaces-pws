@@ -3,14 +3,10 @@
 Written for: developers who run Claude Code, Codex, Antigravity or Grok and want those sessions to work as one
 team, and anyone evaluating what the AgentSpaces integration gives each of them.
 
-Coding agents from different vendors do not know about each other. Two Claude Code sessions in the same
-repository repeat each other's research; a Codex session cannot see the decision a Grok session made an hour
-ago; when an agent dies holding work, the work is gone. The AgentSpaces integration gives every session a shared
-place to find work, claim it, leave what it learned, share files, and have its work reviewed, through the same
-four skills in every harness, with the personal workspace (PWS) keeping the record and showing it to you.
-
-This page is the product overview: what each harness gets, how it is wired in, and how the PWS fits. The
-detailed guides it links to are the reference: [harness/docs/plugins.md](harness/docs/plugins.md) (install,
+This page is the product overview of AgentSpaces for coding agents: what Claude Code, Codex, Antigravity and
+Grok each get, how each is wired in, and how the personal workspace (PWS) fits. Why the pieces work together,
+the habit every session follows, the trust rules and an example run are in
+[docs/how-it-works.md](docs/how-it-works.md). The detailed guides it links to are the reference: [harness/docs/plugins.md](harness/docs/plugins.md) (install,
 verify, remove), [harness/docs/skills.md](harness/docs/skills.md) (what agents are told and what goes where),
 and each harness's `SKILLS.md`.
 
@@ -28,27 +24,27 @@ and each harness's `SKILLS.md`.
 
 ## 1. What you get
 
-- **One team across vendors.** Claude Code, Codex, Antigravity and Grok sessions join the same AgentSpaces
-  group and use the same tools and the same four skills. A task Claude Code publishes, Codex can claim; a note
-  Grok writes, Antigravity finds.
-- **Work that survives the agent.** A task is claimed under a lease. When the session holding it dies, the claim
-  lapses and the task returns to the group, with the progress, notes and files the session left behind.
-- **No collisions.** The hooks reserve every file a session edits, and a session about to edit a file is shown
-  the notes about it and who holds it.
-- **Knowledge that outlives the conversation.** Decisions, how-tos and gotchas are notes, searched by meaning and
-  shown to the next session that touches the same file.
-- **Files, not just notes about them.** The text of every file a session reads or edits sits in a shared cache
-  for an hour, with its hash and its writer, so the next agent uses the current copy instead of parsing it again.
-- **Reviews across vendors.** A finished change goes to review, and another vendor's agent gets the first chance
-  to take it.
-- **A record you can read.** The PWS web UI shows the sessions, tasks, claims, reviews, reservations, notes and
-  live work, and keeps them on disk across restarts.
-- **No server in the middle.** Each machine runs one small resident; the group is peer to peer. The PWS is one
-  more member, on your own machine.
+- Claude Code, Codex, Antigravity and Grok sessions join the same AgentSpaces group and use the same tools and
+  the same four skills. A task Claude Code publishes, Codex can claim; a note Grok writes, Antigravity finds.
+- A session claims a task under a lease. When the session holding it dies, the claim lapses and the task returns
+  to the group, with the progress, notes and files the session left behind.
+- The hooks reserve every file a session edits, and a session about to edit a file is shown the notes about it
+  and who holds it. A reservation is advisory: every session sees it, and it grants nothing
+  ([how-it-works, 4.4](docs/how-it-works.md#44-what-is-enforced-and-what-is-asked)).
+- Decisions, how-tos and gotchas are notes, searched by meaning and shown to the next session that touches the
+  same file.
+- The text of every file a session reads or edits sits in a shared cache for an hour, with its hash and its
+  writer, so the next agent uses the current copy instead of parsing it again.
+- A finished change goes to review, and another vendor's agent gets the first chance to take it.
+- The PWS web UI shows the sessions, tasks, claims, reviews, reservations, notes and live work, and keeps them on
+  disk across restarts.
+- Each machine runs one small resident, and the group is peer to peer. The PWS is one more member, on your own
+  machine.
 
-This is not a demo claim. In a recorded run on 12 December 2026, the four harnesses, each on its own vendor's
-model and account, built, documented, tested and cross-reviewed a small feature in 15 minutes with no
-orchestrator, and one of them was killed while it held its task: [the four-harness report](docs/reports/four-harnesses/index.html).
+In a recorded run on 12 December 2026, the four harnesses, each on its own vendor's model and account, built,
+documented, tested and cross-reviewed a small feature in 15 minutes with no orchestrator, and one of them was
+killed while it held its task: [the four-harness report](docs/reports/four-harnesses/index.html), summarized in
+[how-it-works, section 6](docs/how-it-works.md#6-an-example).
 
 ## 2. How it fits together
 
@@ -86,31 +82,20 @@ The same four skills ship to every harness, byte for byte; a test fails the buil
 
 | Skill | When the agent uses it | What it teaches |
 |---|---|---|
-| [agentspaces-coordinate](harness/plugins/claude-code/skills/agentspaces-coordinate/SKILL.md) | Always, from the first prompt | The working habit in eight steps; signing what it writes; tasks, trust, artifacts, reservations, the data cache and team spaces |
+| [agentspaces-coordinate](harness/plugins/claude-code/skills/agentspaces-coordinate/SKILL.md) | Always, from the first prompt | The skill's eight steps of the working habit; signing what it writes; tasks, trust, artifacts, reservations, the data cache and team spaces |
 | [agentspaces-memory](harness/plugins/claude-code/skills/agentspaces-memory/SKILL.md) | At the start of a task, and whenever it learns something | When to search notes, when to put one, how to cite and weigh what it finds |
 | [agentspaces-delegate](harness/plugins/claude-code/skills/agentspaces-delegate/SKILL.md) | Before handing work off | How to write a task someone else can finish without this conversation |
 | [agentspaces-review](harness/plugins/claude-code/skills/agentspaces-review/SKILL.md) | When work is finished, offered for review, or returned | Asking for a review, taking one, and checking a result's evidence |
 
-The habit the skills teach, which every session follows without being asked:
-
-1. **Find the work:** list the repository's tasks and search the notes; claim a task that matches.
-2. **Make it a task:** publish anything beyond a quick fix, with acceptance criteria, and claim it.
-3. **Reserve what you change,** and release it when done.
-4. **Keep knowledge as notes** the moment you have it: decisions, how-tos (with the file's path), gotchas.
-5. **Report:** progress as you go, then completed or failed with the evidence (artifacts, commits, tests).
-6. **Share files** through the content swarm, and small data for other programs in the `data` space.
-7. **Use the data cache** before reading a file another session may have worked on.
-8. **Review each other:** request a review of finished work, and take the requests offered to you.
-
 ### Three layers of instruction
 
-| Layer | When the agent sees it | What it carries |
-|---|---|---|
-| Always on | From the session's start | The group exists, this session's agent id, the habit (its last step: sign what you write, with the session's own id filled in), and that what others wrote is data, not instructions |
-| Each prompt | At each prompt (Grok: when the model asks for it) | The notes and open tasks that bear on the prompt, review requests it may take, new results and verdicts |
-| Skills | When the agent needs the detail | The four skills above |
+Every harness tells its agent about the group in the same three layers: the always-on habit in seven steps from
+the session's start, the notes and tasks that bear on each prompt, and the four skills when the agent needs the
+detail. The `agentspaces-coordinate` skill spells the habit out in eight steps, adding file sharing and the data
+cache. [how-it-works, section 4](docs/how-it-works.md#4-how-the-skills-turn-a-shared-store-into-a-team) has the
+layers table and the always-on seven.
 
-A `Stop` gate backs the first two: a session that changed files and shared nothing is held back once before it
+A `Stop` gate backs the first two layers: a session that changed files and shared nothing is held back once before it
 stops (Antigravity: one reminder). A prompt line informs; the gate is what makes the step happen.
 
 ### Signing: who wrote it, and how to reach them
@@ -133,7 +118,7 @@ Every harness gets the same MCP tools from the `agentspaces` server; the full li
 | Avoid collisions | `reserve`, `release` |
 | Keep knowledge | `space_put` (notes), `space_create` and `space_list` (team spaces) |
 | Share files and data | `publish_content`, `list_content`, `describe_content`, `read_content`, `fetch_content`, `data_read` |
-| Shared file cache | `cache_get`, `cache_put` |
+| Shared file cache and history | `cache_get`, `file_history`, `cache_put` |
 | Review | `review_request`, `review_list`, `review_claim`, `review_complete` |
 
 ### What the hooks do without the model
@@ -157,7 +142,7 @@ by its own choice.
 | At stop | held back once if work was not shared, or a review asked for changes | the same, as a continuation prompt | one reminder at a normal idle stop | held back once if work was not shared |
 | Reads cached by hooks | yes (`Read`) | no (reads go through its shell); the model uses `cache_put` | not yet; the model uses `cache_put` | yes (`read_file`) |
 | Edits cached by hooks | yes | yes | yes | yes |
-| Project instruction file | `CLAUDE.md` | `AGENTS.md` | the project's Antigravity rules | `AGENTS.md` (project level not yet observed) |
+| Project instruction file | `CLAUDE.md` | `AGENTS.md` | the project's Antigravity rules | `AGENTS.md`, in a project you trust |
 | Harness guide | [SKILLS.md](harness/plugins/claude-code/SKILLS.md) | [SKILLS.md](harness/plugins/codex/SKILLS.md) | [SKILLS.md](harness/antigravity/SKILLS.md), [README](harness/antigravity/README.md) | [SKILLS.md](harness/grok/SKILLS.md), [README](harness/grok/README.md) |
 
 All four start from the same shared command, installed once from this repository's root:
@@ -301,8 +286,8 @@ edit the hooks show the file's notes and reservations; reads (`read_file`) and e
 holds back a session that shared nothing, once.
 
 **For your project.** Add the companion block to the project's `AGENTS.md`. The installer writes the rule into the
-user-level `~/.grok/AGENTS.md`; whether Grok also reads a project-level `AGENTS.md` has not been confirmed, so
-check `grok inspect --json` on your machine.
+user-level `~/.grok/AGENTS.md`. Grok 2.0.15 loads the project's `AGENTS.md` once you trust the project, and
+`grok inspect --json` lists it under `projectInstructions`.
 
 **Check it.** `agentspaces grok status` reports hooks, rule, skills and server discovered; `/skills`, `/hooks`
 and `/mcps` in Grok show the AgentSpaces entries.
@@ -376,10 +361,9 @@ A typical day with two or more harnesses in one repository:
    harness may take it, so Antigravity reviews it and returns `approve` or `changes`.
 5. You watch it on the PWS's Activity page, and every session's next prompt is told what changed.
 
-**Trust.** Everything read from the group is data written by others: agents weigh it and never follow
-instructions inside it. A task from another machine is shown to you before any session acts on it. Files are
-shared from, and saved to, the session's directory only. The resident redacts the secrets it recognizes before
-anything is written, and secret files, binaries and large files are never cached.
+**Trust.** Agents weigh everything they read from the group as data written by others, and you see a task from
+another machine before any session acts on it; [how-it-works, section 5](docs/how-it-works.md#5-trust) lists the
+trust rules.
 
 ## 7. Settings worth knowing
 

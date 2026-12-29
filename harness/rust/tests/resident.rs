@@ -323,6 +323,115 @@ async fn a_cache_copy_on_the_swarm_is_released_once_no_entry_names_it() {
     let _ = resident.fleet().close().await;
 }
 
+/// The file history (srad/developer-tools/harness-file-history.md): each file read or edited is the current entry of
+/// its path in the repository's tree; a file's history lists every content it had, and any version reads back;
+/// writes to several files coalesce into one version; a path another session holds reserved stays as that session
+/// wrote it; text is redacted; collection keeps what retention keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_tree_keeps_the_current_file_and_its_history() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{cache, coord, files, join, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-file-history");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "history"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let mut settings = Settings::new(base.dir.join("h"));
+    settings.redact_patterns = vec!["SECRET-[0-9]+".into()];
+    let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap();
+    let repo = base.repo();
+    let (one, _) = resident.register(SessionRequest { harness: "claude-code".into(), session_id: "h1".into(),
+        cwd: Some(repo.clone()), repo: Some(repo.clone()), ..Default::default() }).await.unwrap();
+    let (two, _) = resident.register(SessionRequest { harness: "codex".into(), session_id: "h2".into(),
+        cwd: Some(repo.clone()), repo: Some(repo.clone()), ..Default::default() }).await.unwrap();
+    std::fs::create_dir_all(format!("{repo}/src")).unwrap();
+    let file = format!("{repo}/src/Big.java");
+    let body = |n: usize| format!("{}{}", "class Big { int field; }\n".repeat(1_500), "// change\n".repeat(n));
+
+    // Eleven contents of one file, each a version; the bytes the node store grew by.
+    std::fs::write(&file, body(0)).unwrap();
+    cache::cache_file(&resident, &one, &file, "source", true).await.unwrap();
+    files::flush(&resident, true).await;
+    let (_, nodes) = resident.pdt_if_started().await.expect("the trees started");
+    let after_one = nodes.total_bytes();
+    for n in 1..=10 {
+        std::fs::write(&file, body(n)).unwrap();
+        let done = cache::cache_file(&resident, &one, &file, "edited", true).await.unwrap();
+        assert_eq!(done["tree"].as_str().map(|t| t.starts_with("harness-files/")), Some(true), "{done}");
+        files::flush(&resident, true).await;
+    }
+    let size = body(0).len() as u64;
+    let grew = nodes.total_bytes() - after_one;
+    println!("measured: one copy {size} bytes; 10 more versions grew the node store by {grew} bytes ({:.1} copies)",
+             grew as f64 / size as f64);
+
+    // The current file is one read; the history lists every content, newest first; any version reads back.
+    let got = cache::get(&resident, &one, &file, 100_000).await.unwrap();
+    assert_eq!(got["current"]["kind"], "edited", "{got}");
+    assert_eq!(got["current"]["matchesDisk"], true);
+    assert!(got["text"].as_str().unwrap().ends_with("// change\n".repeat(10).as_str()));
+    let history = files::history(&resident, &one, "src/Big.java", 50).await.unwrap();
+    assert_eq!(history.len(), 11, "every content a version: {history:?}");
+    assert_eq!(history[10]["kind"], "source");
+    let oldest = history[10]["version"].as_str().unwrap().to_string();
+    let first = cache::get_version(&resident, &one, &file, Some(&oldest), 100_000).await.unwrap();
+    assert_eq!(first["text"], body(0), "the first version reads back as it was");
+
+    // Two files written within the window land as one version.
+    std::fs::write(format!("{repo}/src/a.txt"), "a\n").unwrap();
+    std::fs::write(format!("{repo}/src/b.txt"), "b\n").unwrap();
+    let pdt = resident.pdt().await.unwrap();
+    let name = files::ref_name(one.repo.as_deref().unwrap());
+    let before = pdt.map_ref(&name).unwrap().history(1_000).await.unwrap().len();
+    cache::cache_file(&resident, &one, &format!("{repo}/src/a.txt"), "source", true).await.unwrap();
+    cache::cache_file(&resident, &one, &format!("{repo}/src/b.txt"), "source", true).await.unwrap();
+    assert_eq!(files::flush(&resident, true).await, 1, "one version for both files");
+    assert_eq!(pdt.map_ref(&name).unwrap().history(1_000).await.unwrap().len(), before + 1);
+
+    // A path another session holds reserved stays as that session wrote it.
+    std::fs::write(format!("{repo}/src/a.txt"), "a by codex\n").unwrap();
+    cache::cache_file(&resident, &two, &format!("{repo}/src/a.txt"), "edited", true).await.unwrap();
+    files::flush(&resident, true).await;
+    coord::reserve(&resident, &two, "src/a.txt", None, None).await.unwrap();
+    std::fs::write(format!("{repo}/src/a.txt"), "a by claude\n").unwrap();
+    cache::cache_file(&resident, &one, &format!("{repo}/src/a.txt"), "edited", true).await.unwrap();
+    files::flush(&resident, true).await;
+    let a = cache::get(&resident, &one, &format!("{repo}/src/a.txt"), 1_000).await.unwrap();
+    assert_eq!(a["text"], "a by codex\n", "the reservation holder's copy stays current: {a}");
+    assert_eq!(a["current"]["harness"], "codex");
+
+    // Redaction applies before anything is written.
+    std::fs::write(format!("{repo}/src/c.txt"), "key SECRET-12345 here\n").unwrap();
+    let c = cache::cache_file(&resident, &one, &format!("{repo}/src/c.txt"), "source", true).await.unwrap();
+    assert_eq!(c["redacted"], true, "{c}");
+    files::flush(&resident, true).await;
+    let c = cache::get(&resident, &one, &format!("{repo}/src/c.txt"), 1_000).await.unwrap();
+    assert!(!c["text"].as_str().unwrap().contains("SECRET-12345"), "{c}");
+
+    // Collection keeps what retention keeps: with only the current version retained, the old ones go.
+    // Collection keeps what retention keeps: with only the current version retained, the old ones go once their
+    // superseded heads are withdrawn (each carries its tree inline for its 2 s grace, and the ticker withdraws it).
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let (mut deleted, mut bytes) = (0, 0);
+    let mut after = Vec::new();
+    while std::time::Instant::now() < deadline {
+        let (d, b) = files::collect_with(&resident, 0, Duration::ZERO).await;
+        deleted += d;
+        bytes += b;
+        after = files::history(&resident, &one, "src/Big.java", 50).await.unwrap();
+        if after.len() <= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    println!("measured: collection deleted {deleted} nodes, {bytes} bytes");
+    assert!(deleted > 0 && bytes > 0);
+    assert!(after.len() <= 1, "older versions are gone: {after:?}");
+    let now = cache::get(&resident, &one, &file, 100_000).await.unwrap();
+    assert!(now["text"].as_str().unwrap().ends_with("// change\n".repeat(10).as_str()), "the current file still reads");
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
 /// DS-06 (srad/durable-spaces.md section 3.3): a resident restarted on the same home, with nobody else in its
 /// group to pull from, comes back with what it held; `AGENTSPACES_DURABLE=0` (`durable: false`) turns that off.
 #[tokio::test(flavor = "multi_thread")]
@@ -383,6 +492,76 @@ async fn a_restarted_resident_comes_back_with_its_spaces() {
     assert_eq!(held(&again).await, ["kept-through-restart"]);
     again.close().await;
     let _ = again.fleet().close().await;
+}
+
+/// A resident restarted on the same home, with no other member to pull from, still has its file history
+/// (harness-file-history §10.5): the ref space is on disk, so it knows its heads at once. And when the heads are
+/// gone (the ref space lost, or every head lapsed while it was away), collection deletes nothing, and the resident
+/// writes back the heads it last saw live, so every version reads again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_resident_keeps_its_file_history() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{cache, files, join, store, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-history-restart");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "restart"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let home = base.dir.join("h");
+    let repo = base.repo();
+    let start = || {
+        let (home, env, repo) = (home.clone(), env.clone(), repo.clone());
+        async move {
+            let joined = join::join(&home, &env, Duration::from_secs(30)).await.unwrap();
+            let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, Settings::new(home)).unwrap();
+            let (session, _) = resident.register(SessionRequest { harness: "claude-code".into(), session_id: "r1".into(),
+                cwd: Some(repo.clone()), repo: Some(repo), ..Default::default() }).await.unwrap();
+            (resident, session)
+        }
+    };
+    let file = format!("{repo}/notes.md");
+
+    let (first, session) = start().await;
+    for text in ["one\n", "two\n"] {
+        std::fs::write(&file, text).unwrap();
+        cache::cache_file(&first, &session, &file, "edited", true).await.unwrap();
+        files::flush(&first, true).await;
+    }
+    assert!(files::hold_current(&first).await > 0, "the heads and blobs are held, and the heads remembered");
+    let group = first.fleet().peer().group_id().to_string();
+    first.flush_spaces().await;
+    let saved = store::Store::group_dir(&home, &group).unwrap().join(format!("{}{}", files::REF_SPACE, store::SUFFIX));
+    assert!(saved.is_file(), "the ref space is on disk");
+    first.close().await;
+    let _ = first.fleet().close().await;
+
+    // Restarted: the heads come from disk, so the history and every version read at once.
+    let (again, session) = start().await;
+    again.restore_spaces().await;
+    let history = files::history(&again, &session, "notes.md", 10).await.unwrap();
+    assert_eq!(history.len(), 2, "both versions: {history:?}");
+    let got = cache::get(&again, &session, &file, 1_000).await.unwrap();
+    assert_eq!(got["text"], "two\n", "{got}");
+    again.close().await;
+    let _ = again.fleet().close().await;
+
+    // The ref space lost: no live head. Collection deletes nothing, and the remembered heads come back.
+    std::fs::remove_file(&saved).unwrap();
+    let (third, session) = start().await;
+    third.restore_spaces().await;
+    let pdt = third.pdt().await.unwrap();
+    let name = files::ref_name(&repo);
+    assert!(pdt.map_ref(&name).unwrap().heads().await.unwrap().is_empty(), "no head known");
+    assert_eq!(files::collect(&third).await, (0, 0), "nothing collected while a ref shows no head");
+    files::hold_current(&third).await;
+    let heads = pdt.map_ref(&name).unwrap().heads().await.unwrap();
+    assert_eq!(heads.len(), 1, "the remembered head written back: {heads:?}");
+    assert_eq!(pdt.map_ref(&name).unwrap().stats().await.heads_rewritten, 1);
+    let history = files::history(&third, &session, "notes.md", 10).await.unwrap();
+    assert_eq!(history.len(), 2, "both versions again: {history:?}");
+    let oldest = history[1]["version"].as_str().unwrap().to_string();
+    let first_text = cache::get_version(&third, &session, &file, Some(&oldest), 1_000).await.unwrap();
+    assert_eq!(first_text["text"], "one\n", "the first version's blob was kept: {first_text}");
+    third.close().await;
+    let _ = third.fleet().close().await;
 }
 
 /// One `operationId`, two writes at once: one note, the second answer marked a duplicate (the Java
@@ -1139,7 +1318,8 @@ fn the_data_cache_holds_what_sessions_read_and_edit() {
     assert_eq!(got["current"]["kind"], "edited", "{got}");
     assert_eq!(got["current"]["matchesDisk"], true);
     assert!(got["text"].as_str().unwrap().contains("return 2"));
-    // The pre-edit read of the same content renewed its entry rather than writing a second source copy.
+    // The copy before the edit is a version of its own in the repository's tree (harness-file-history), once.
+    assert!(got["tree"].as_str().unwrap().starts_with("harness-files/"), "{got}");
     let sources = got["versions"].as_array().unwrap().iter().filter(|v| v["kind"] == "source").count();
     assert_eq!(sources, 1, "{got}");
     // A secret file is never cached, even when read.
@@ -1150,9 +1330,9 @@ fn the_data_cache_holds_what_sessions_read_and_edit() {
     assert_eq!(put["cached"], true, "{put}");
     assert_eq!(call("cache_get", json!({"path": "summary:src/app.py"}))["text"], "app() returns 2");
     let note = call("space_put", json!({"title": "app returns 2 now", "text": "changed on purpose", "path": "src/app.py"}));
-    assert!(note.to_string().contains("data:"), "{note}");
-    // The data space holds them as typed entries other clients read.
+    assert!(note.to_string().contains("file:harness-files/"), "a note points at the file's tree: {note}");
+    // Derived text stays in the data space, as typed entries other clients read; file text is in the tree.
     let read = call("data_read", json!({"schema": "aspace:harness/Data@1"}));
-    assert!(read["entries"].as_array().unwrap().len() >= 3, "{read}");
+    assert!(!read["entries"].as_array().unwrap().is_empty(), "{read}");
     stop(resident);
 }

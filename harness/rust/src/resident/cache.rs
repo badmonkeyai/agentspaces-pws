@@ -98,6 +98,13 @@ pub async fn cache_file(resident: &Resident, session: &Snapshot, path: &str, kin
     }
     let Ok(text) = String::from_utf8(bytes) else { return Ok(off("not UTF-8 text")) };
     let rel = super::live::relative(session.cwd.as_deref(), &file.to_string_lossy());
+    // A file in a repository is a version of that repository's tree (harness-file-history); the text is redacted
+    // first, as everything the cache writes is.
+    let redacted = resident.redactor.redact(Some(&text));
+    if let Some(mut done) = super::files::record(resident, session, &rel, &redacted.text.unwrap_or_default(), kind).await? {
+        done["redacted"] = json!(redacted.count > 0);
+        return Ok(done);
+    }
     store(resident, session, rel, kind, text, None, None, None, by_hook).await
 }
 
@@ -202,28 +209,50 @@ async fn holder(resident: &Resident, session: &Snapshot, path: &str) -> Option<S
     held.iter().find(|v| v.value().resource == resource).map(|v| v.value().session.clone())
 }
 
-/// The newest `Data` entry for `path` in the session's repository: the id, for a note's reference.
+/// A note's reference to the current copy of `path`: `file:<tree>#<path>` when the session's repository tree has it,
+/// else `data:<id>` of the newest `Data` entry.
 pub async fn current_id(resident: &Resident, session: &Snapshot, path: &str) -> Option<String> {
     let rel = match super::content::inside(session, path) {
         Ok(file) => super::live::relative(session.cwd.as_deref(), &file.to_string_lossy()),
         Err(_) => path.trim().to_string(),
     };
+    if let Some(repo) = session.repo.as_deref()
+        && let Ok(Some(_)) = super::files::get(resident, session, &rel, None, 1, None, None).await
+    {
+        return Some(format!("file:{}#{rel}", super::files::ref_name(repo)));
+    }
     let space = resident.fleet().space(&resident.settings().spaces.data);
     let mut found = space.read_all_typed::<Data>(&Template::of::<Data>().tag_eq(TAG_PATH, rel), 200).await.ok()?;
     found.retain(|v| v.value().repo == session.repo);
     found.sort_by_key(|v| std::cmp::Reverse(stamp_order(v.view().issued())));
-    found.first().map(|v| v.entry_id().as_str().to_string())
+    found.first().map(|v| format!("data:{}", v.entry_id().as_str()))
 }
 
 /// `cache_get`: the group's copies of `path` (a file in the repository, or a derived entry's key), and the
 /// current one's text. The current one is the newest copy of the session holding the file's reservation, else
 /// the newest. Says whether it matches the file on disk here.
 pub async fn get(resident: &Resident, session: &Snapshot, path: &str, max_chars: usize) -> Result<Value, Fail> {
+    get_version(resident, session, path, None, max_chars).await
+}
+
+/// [`get`] of one version of a file: the version's root, from `file_history` or a `cache_get` answer.
+pub async fn get_version(resident: &Resident, session: &Snapshot, path: &str, version: Option<&str>, max_chars: usize)
+                         -> Result<Value, Fail> {
     let local = super::content::inside(session, path).ok();
     let rel = match &local {
         Some(file) => super::live::relative(session.cwd.as_deref(), &file.to_string_lossy()),
         None => path.trim().to_string(),
     };
+    // A file of the session's repository: its tree answers (harness-file-history).
+    let on_disk = local.as_ref().filter(|f| f.is_file()).and_then(|f| std::fs::read(f).ok())
+        .map(|b| sha256(resident.redactor.redact(Some(&String::from_utf8_lossy(&b))).text.unwrap_or_default().as_bytes()));
+    if let Some(answer) = super::files::get(resident, session, &rel, version, max_chars, on_disk,
+                                            holder(resident, session, &rel).await).await? {
+        return Ok(answer);
+    }
+    if version.is_some() {
+        return Ok(json!({"path": rel, "found": false, "version": version}));
+    }
     let space = resident.fleet().space(&resident.settings().spaces.data);
     let mut found = space.read_all_typed::<Data>(&Template::of::<Data>().tag_eq(TAG_PATH, rel.clone()), 200).await?;
     found.retain(|v| v.value().repo == session.repo);

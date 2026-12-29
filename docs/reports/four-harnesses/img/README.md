@@ -1,7 +1,5 @@
 # Screenshots
 
-Written for: anyone choosing or replacing a screenshot in the report.
-
 The second run's captures of the demo PWS UI, as JPEG (quality 82), named by the run's moment and the page.
 
 - [`2-work-activity.jpg`](2-work-activity.jpg): the Activity page at 3:21, when Grok was killed.

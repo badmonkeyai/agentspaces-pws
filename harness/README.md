@@ -16,22 +16,23 @@ Run from the **agentspaces-pws repository root**, with
 
 ```sh
 cargo install --locked --path harness/rust
-agentspaces status             # the first client hook/MCP call can start the resident
+agentspaces status             # the first hook or MCP call from a client can start the resident
 ```
 
-Choose the matching install path; the marketplace is at the repo root, not in `harness/`:
+Choose the install path for your client. The Claude Code marketplace is at the repository root, outside `harness/`:
 
 | Client | Setup | Full guide |
 |---|---|---|
 | Claude Code | `claude plugin marketplace add badmonkeyai/agentspaces-pws`, then `claude plugin install agentspaces@agentspaces` | [Claude Code](docs/plugins.md#claude-code) |
-| Codex CLI | `agentspaces codex install` and trust `/hooks` | [Codex CLI / desktop](docs/plugins.md#codex) |
+| Codex CLI | `agentspaces codex install` and trust `/hooks` | [Codex CLI and desktop](docs/plugins.md#codex) |
 | Antigravity CLI | `agentspaces antigravity install` | [Antigravity](antigravity/README.md) |
 | First-party Grok CLI | Resolve imported-plugin conflicts, then `agentspaces grok install` | [Grok](grok/README.md) |
 
-The three `agentspaces` installers offer `--dry-run`, `status` and `uninstall`. Start a fresh client session,
-check its enabled hooks/MCP tools and retrieve fleet context. Native fixture coverage is recorded for
-`agy` 1.5.30 and `grok` 2.0.15; the native guides list live-adoption gates still outstanding. After changing
-the binary, [restart an older resident](docs/resident.md#upgrading-the-resident).
+The three `agentspaces` installers each offer `--dry-run`, `status` and `uninstall`. After installing, start
+a new client session, check that its hooks and MCP tools are enabled, and ask it for the fleet context. We
+captured the native hook payloads from `agy` 1.5.30 and `grok` 2.0.15, and each native guide lists the live
+checks that remain. After you change the binary, [restart the resident](docs/resident.md#upgrading-the-resident)
+if an older one is still running.
 
 ## What it is
 
@@ -59,6 +60,7 @@ lists the documents.
 
 ## Where to read next
 
+- [The Personal Workspace guide](https://badmonkey.ai/agentspaces/pws-guide.html#claude): connect Claude Code and the other harnesses to your PWS, step by step.
 - [README-skills.md](../README-skills.md): the product overview, harness by harness, with the skills and the PWS integration.
 - [grok/README.md](grok/README.md): first-party Grok native hooks, owned setup and model-requested fleet context; live-client acceptance pending.
 - [antigravity/README.md](antigravity/README.md): native Antigravity plugin, setup and current live-validation limits.

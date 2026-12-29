@@ -76,7 +76,9 @@ pub async fn context_for(resident: &Resident, request: &Request) -> String {
     out.push_str("How this session works with the group (the agentspaces MCP tools; the agentspaces-coordinate skill has the \
 detail). Work in the open, without being asked:\n\
 1. Find the work: task_list for this repository and space_search for the area. When an open task matches your goal, \
-claim it (task_claim) and work to its acceptance criteria instead of starting the same work fresh.\n\
+claim it (task_claim) and work to its acceptance criteria instead of starting the same work fresh. Reuse before you \
+redo: finished tasks' results (task_list status done), published artifacts (list_content, read_content), and the file \
+cache (cache_get; file_history for earlier versions).\n\
 2. Make it a task: for anything beyond a quick fix that no task covers, task_publish it (a brief and acceptance \
 criteria) and task_claim it yourself, so the group sees who works on what.\n\
 3. Reserve what you change: reserve the files, directory, or worktree you are about to work in; release them when done.\n\

@@ -75,6 +75,7 @@ dependencies = [
  "agentspaces-antigravity",
  "agentspaces-bootstrap",
  "agentspaces-grok",
+ "agentspaces-pdt",
  "axum",
  "base64",
  "fancy-regex",
@@ -90,6 +91,15 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "agentspaces-pdt"
+version = "0.8.0"
+dependencies = [
+ "agentspaces",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

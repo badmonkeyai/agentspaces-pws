@@ -39,8 +39,9 @@ owner-only:
 - `join-requests.json`: join requests and what became of them.
 - `local/<group>.invite`: for each invite group, the key this machine's own clients join with.
 - `pdt/` and `content/`: the persistent trees and the content swarm's store.
-- `spaces/<group id>/<space>.state`: the durable copy of every space the PWS holds, so a restart with no
-  other member online brings back what members wrote. Each file is the space's signed entries and claims
+- `spaces/<group id>/<space>.state`: the durable copy of every space the PWS holds, the content swarm's own
+  space included (so the Files page's swarm list survives a restart), so a restart with no other member online
+  brings back what members wrote. Each file is the space's signed entries and claims
   as members exchange them; a restart checks every signature again, refuses a changed entry, and leaves
   out an entry whose lease ended while the PWS was down. Written a few seconds after a space changes and
   at a clean stop. While it is on, the PWS advertises itself a keeper (`space.keeper=1`), and members
@@ -96,9 +97,10 @@ paste the install token into the sign-in page. Pages: Home (with a link to the c
 every space of a group is doing: sessions, tasks, review requests, reservations, notes, live work, and each
 space's newest entries), Groups
 (with each founding document), Spaces (each space's entries, newest first, with their values),
-Sessions (Claude Code, Codex, Antigravity CLI and Grok Build CLI sessions, their supported live activity, and their notes), Files (the
+Sessions (Claude Code, Codex, Antigravity CLI and Grok Build CLI sessions, their supported live activity, and their notes), Files (each
+repository's tree of the files coding sessions read and edited, a file's versions over 7 days and a diff between two; the
 file-share map Desktop and the Groovy console share into; the content swarm, one row per file with its versions; and the
-harness's cache copies of large files, grouped by path, which the resident withdraws when their cache entries lapse), Peers (members and
+harness's older cache copies of large files, grouped by path, which the resident withdraws when their cache entries lapse), Peers (members and
 agent cards), and Log. Pages redraw when the log records a change, through Server-Sent Events, and
 poll every 5 s while the stream is down. The UI wears the Bad Monkey look (`web/site-template` in the
 AgentSpaces workspace): cream paper, ink borders, hard offset shadows, and DM Sans, DM Mono, and Space
@@ -263,4 +265,11 @@ conflicts with what the PWS holds.
 
 ## Coding-harness setup
 
-For Claude Code, Codex, Antigravity CLI and Grok Build CLI, use the [four-harness guide](../harness/docs/plugins.md). It covers installation, client-specific context/completion, verification and removal. The Rust resident joins this PWS; updating the PWS alone does not upgrade or restart that resident. See [resident upgrades](../harness/docs/resident.md#upgrading-the-resident) and the separate [live/cache controls](../harness/docs/live.md).
+To connect Claude Code, Codex, Antigravity CLI or Grok Build CLI, follow the
+[four-harness guide](../harness/docs/plugins.md). It shows how to install each client, how each one gives
+the model its context and reminds it before it stops, how to check the setup, and how to remove it.
+
+Each developer's sessions reach this PWS through the Rust resident, which is a separate program. Updating
+the PWS does not upgrade or restart the resident; [upgrading the resident](../harness/docs/resident.md#upgrading-the-resident)
+covers that step. Live activity and the file cache have separate controls, which
+[live.md](../harness/docs/live.md) describes.

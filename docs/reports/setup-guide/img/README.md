@@ -1,7 +1,5 @@
 # Screenshots
 
-Written for: anyone choosing or replacing a screenshot in the setup guide.
-
 The demo PWS's pages in the light scheme, as PNG, written by `tools/guide-shots.mjs`.
 
 - [`signin.png`](signin.png): the sign-in page.

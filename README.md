@@ -1,6 +1,6 @@
 # AgentSpaces PWS
 
-The personal workspace (PWS): one AgentSpaces peer on your machine that holds a shared group for every coding
+The personal workspace (PWS) for AgentSpaces, Bad Monkey AI's open-source peer-to-peer coordination framework for AI agents and services: one peer on your machine that holds a shared group for every coding
 session, agent and tool you run, so they work as one team. Claude Code, Codex, Antigravity and Grok sessions, on
 any model, join the group through the harness in this repository and use the same four skills: they find and
 claim the same tasks, reuse each other's notes and file reads, reserve what they edit, review each other's work,
@@ -85,6 +85,9 @@ document, which every AgentSpaces client already reads. Nothing here is publishe
 
 ## Where to read next
 
+- [The Personal Workspace guide](https://badmonkey.ai/agentspaces/pws-guide.html#install): install and start the PWS, connect
+  Claude Code and the other harnesses, and use its tools and spaces.
+- [The AgentSpaces packages map](https://badmonkey.ai/agentspaces/packages.html): every open package on one page, by layer and language, with its guides and repository.
 - [docs/how-it-works.md](docs/how-it-works.md): how the PWS, the harness and the skills give your sessions aligned
   tasks, reused notes and shared work across sessions, agents and models.
 - [README-skills.md](README-skills.md): AgentSpaces for coding agents, harness by harness: what Claude Code, Codex,

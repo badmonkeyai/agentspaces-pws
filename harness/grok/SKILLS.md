@@ -32,9 +32,10 @@ Grok imports the AgentSpaces Claude Code plugin from `~/.claude` by default, whi
 ## The companion block
 
 Add the block in [docs/skills.md, section 6](../docs/skills.md#6-the-companion-block-for-your-project) to the
-project's `AGENTS.md`. The installer writes the always-loaded rule into the user-level `~/.grok/AGENTS.md`;
-this build has not observed Grok reading a project-level `AGENTS.md` (the `grok` client was not available),
-so confirm it with `grok inspect --json` on your machine.
+project's `AGENTS.md`. The installer writes the always-loaded rule into the user-level `~/.grok/AGENTS.md`.
+Grok 2.0.15 also loads the project's own `AGENTS.md` once you trust the project: `grok inspect --json` then lists
+it under `projectInstructions` with scope `project` (checked on 2026-12-28). In a project you have not trusted,
+Grok loads only the user-level files.
 
 ## Check that the agent got it
 

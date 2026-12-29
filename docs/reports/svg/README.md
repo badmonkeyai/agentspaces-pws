@@ -1,7 +1,5 @@
 # Images
 
-Written for: anyone editing a report's header or footer.
-
 The vector images in the reports' headers and footers: the logos, the favicon and the lockups.
 
 - [`bm-logo.svg`](bm-logo.svg): the Bad Monkey logo.
