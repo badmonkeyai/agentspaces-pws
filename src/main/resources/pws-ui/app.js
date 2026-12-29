@@ -588,6 +588,23 @@ const pages = {
         h("td", { class: "when" }, age(t.at)))))
       : h("p", { class: "empty" }, empty);
 
+    // Biddable tasks (srad/harness-task-bidding.md): the window, the bids, the winner, and whether a reviewer of
+    // another harness confirmed the work.
+    const bidState = (t) => t.state === "bidding" ? "bidding until " + new Date(t.closes).toLocaleTimeString()
+      : t.state === "awarded" ? "awarded to " + who(t.winner)
+      : t.summary ? "done by " + who(t.winner) + ": " + t.summary : t.state;
+    const bids = (a.bids || []).length ? table([["State"], ["Task"], ["Bids"], ["When"]], a.bids.map((t) => h("tr", {},
+      h("td", { class: "state" }, statusChip(t.state, "")),
+      h("td", {}, h("div", { class: "clip2", title: t.title }, t.title),
+        h("div", { class: "muted small" }, [bidState(t), t.summary ? "" : who(t.by), t.round && t.round !== "1" ? "round " + t.round : ""]
+          .filter(Boolean).join(" · "))),
+      h("td", {}, t.bids.length ? h("ul", { class: "plain" }, t.bids.map((b) => h("li", { class: "small" },
+        h("b", {}, HARNESS_TITLE[b.harness] || b.harness || "a session"), ": " + b.confidence + "% sure, " + b.estimate + " min",
+        b.approach ? h("div", { class: "muted small clip", title: b.approach }, b.approach) : null)))
+        : h("span", { class: "muted small" }, t.state === "bidding" ? "no bids yet" : "")),
+      h("td", { class: "when" }, age(t.at)))))
+      : h("p", { class: "empty" }, "No biddable tasks. Agents publish one with task_publish and bidding: true.");
+
     const live = a.live.length ? h("ol", { class: "feed" }, a.live.map((x) => h("li", {},
       h("span", { class: "chip" }, x.kind), h("span", { class: "feed-text" }, h("b", {}, who(null, x.harness)), ": ", x.text || (x.steps || []).join(" → ") || x.paths.join("  ")),
       h("span", { class: "muted small" }, age(x.at)))))
@@ -622,6 +639,7 @@ const pages = {
         h("h2", {}, "Sessions"), sessions,
         h("h2", {}, "Tasks"), work(a.tasks, "No tasks. Agents publish them with task_publish.", false),
         h("h2", {}, "Review requests"), work(a.reviews, "No review requests.", true),
+        h("h2", {}, "Biddable tasks"), bids,
         h("h2", {}, "Live work"), live),
       h("div", { class: "col" },
         h("h2", {}, "Spaces"), h("p", { class: "muted small" }, "Most recently written first. Open a space for all its entries."), spaces,

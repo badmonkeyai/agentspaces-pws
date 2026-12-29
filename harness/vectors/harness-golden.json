@@ -283,6 +283,32 @@
       "redacted" : true,
       "session" : "thr_123"
     }
+  }, {
+    "name" : "bid_full",
+    "record" : "Bid",
+    "schema" : "aspace:harness/Bid@1",
+    "cbor" : "bf647461736b666b2d3766336168657374696d617465182d6a636f6e666964656e6365185068617070726f616368783f4164642074686520726574727920696e2055706c6f61642e6a6176612077697468206120746573742e20636166c3a920e2869220e697a5e69cac20f09f9a80676861726e65737365636f6465786773657373696f6e677468725f313233ff",
+    "value" : {
+      "task" : "k-7f3a",
+      "estimate" : 45,
+      "confidence" : 80,
+      "approach" : "Add the retry in Upload.java with a test. café → 日本 🚀",
+      "harness" : "codex",
+      "session" : "thr_123"
+    }
+  }, {
+    "name" : "bid_min",
+    "record" : "Bid",
+    "schema" : "aspace:harness/Bid@1",
+    "cbor" : "bf647461736b666b2d3766336168657374696d617465016a636f6e666964656e63650068617070726f616368f6676861726e657373f66773657373696f6e6173ff",
+    "value" : {
+      "task" : "k-7f3a",
+      "estimate" : 1,
+      "confidence" : 0,
+      "approach" : null,
+      "harness" : null,
+      "session" : "s"
+    }
   } ],
   "manifest" : {
     "name" : "manifest_harness_attrs",

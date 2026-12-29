@@ -37,6 +37,7 @@ pub mod coord;
 pub mod created;
 pub mod data;
 pub mod files;
+pub mod bids;
 pub mod checkpoint;
 pub mod reviews;
 pub mod usage;
@@ -49,7 +50,7 @@ pub mod serve;
 pub mod store;
 pub mod support;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -113,6 +114,8 @@ pub struct Spaces {
     pub checkpoints: String,
     /// Review requests and their verdicts.
     pub reviews: String,
+    /// Biddable tasks and their bids (srad/harness-task-bidding.md).
+    pub bids: String,
     /// The open space every client of the group shares data in: the Groovy console's recipes and notebooks,
     /// other clients, and the coding sessions.
     pub data: String,
@@ -129,6 +132,7 @@ impl Default for Spaces {
             spaces: "harness-spaces".into(),
             checkpoints: "harness-checkpoints".into(),
             reviews: "harness-reviews".into(),
+            bids: "harness-bids".into(),
             data: "data".into(),
         }
     }
@@ -139,7 +143,7 @@ impl Spaces {
     pub fn all(&self) -> Vec<String> {
         vec![self.notes.clone(), self.tasks.clone(), self.reservations.clone(), self.presence.clone(),
              self.live.clone(), self.spaces.clone(), self.checkpoints.clone(), self.reviews.clone(),
-             self.data.clone()]
+             self.data.clone(), self.bids.clone()]
     }
 }
 
@@ -158,6 +162,11 @@ pub struct Settings {
     pub context_tasks: usize,
     /// How long a review request is left to other harnesses before the requester's own harness may take it.
     pub review_grace: Duration,
+    /// The settle window of a bid task's award: every bidder's resident takes the task with its bid when the
+    /// window closes, and the lower bid wins within it (srad/harness-task-bidding.md §3.3).
+    pub bid_settle: Duration,
+    /// How long a bid task's review is left to other harnesses before a session of the winner's harness may take it.
+    pub bid_review_grace: Duration,
     pub tick: Duration,
     pub note_ttl: Duration,
     pub note_max_ttl: Duration,
@@ -197,6 +206,8 @@ impl Settings {
             context_notes: 5,
             context_tasks: 5,
             review_grace: Duration::from_secs(60),
+            bid_settle: Duration::from_secs(30),
+            bid_review_grace: Duration::from_secs(30 * 60),
             tick: Duration::from_secs(5),
             note_ttl: Duration::from_secs(30 * 86_400),
             note_max_ttl: Duration::from_secs(365 * 86_400),
@@ -393,11 +404,30 @@ struct State {
     vectors: HashMap<String, Vec<f64>>,
     /// The results and verdicts an inbox read showed, by id, with when to forget each (`<home>/seen.json`).
     seen: HashMap<String, i64>,
+    /// The awards this resident tried, by (task entry, session): one take per bid, so a task whose winner let its
+    /// claim lapse goes to the next bidder (srad/harness-task-bidding.md TB-07).
+    bid_attempts: HashSet<(String, String)>,
+    /// The bids each session won and has not been told of yet, for its next prompt.
+    bids_won: Vec<(String, String, String)>,
+    /// What each agent read through its tools, by day (epoch day) then agent then tool: counts only, never what was
+    /// read (srad/harness-task-bidding.md §3.5). Kept in `<home>/usage-reads.json`.
+    reads: BTreeMap<i64, BTreeMap<String, BTreeMap<String, u64>>>,
+    reads_dirty: bool,
+    /// The claims a session reported on (a `task_update`), and those the `Stop` gate already asked about.
+    claims_reported: HashSet<(String, String)>,
+    claims_asked: HashSet<(String, String)>,
     closed: bool,
 }
 
 /// The file that keeps which results and verdicts an inbox read showed, across restarts.
 const SEEN_FILE: &str = "seen.json";
+/// The file that keeps the per-agent read counts across restarts.
+const READS_FILE: &str = "usage-reads.json";
+/// How many days of read counts are kept.
+const READS_DAYS: i64 = 30;
+/// The tools whose calls count as reads of what the group holds.
+pub const READ_TOOLS: [&str; 12] = ["space_search", "space_get", "task_list", "task_inbox", "review_list", "cache_get",
+    "file_history", "list_content", "describe_content", "read_content", "fetch_content", "data_read"];
 
 fn read_seen(file: &std::path::Path) -> HashMap<String, i64> {
     std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
@@ -459,6 +489,8 @@ impl Resident {
         let state = State {
             operations: Some(support::OperationLog::new(settings.dedup_window)),
             seen: read_seen(&settings.home.join(SEEN_FILE)),
+            reads: std::fs::read_to_string(settings.home.join(READS_FILE)).ok()
+                .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
             ..State::default()
         };
         Ok(Resident {
@@ -513,6 +545,30 @@ impl Resident {
         if let Some(c) = state.claims.iter_mut().find(|c| c.session == session_id && c.id == id) {
             c.expires = expires;
         }
+        state.claims_reported.insert((session_id.to_string(), id.to_string()));
+    }
+
+    /// The `Stop` gate's reason to hold a session back once per claim when it holds a task it never reported on
+    /// (srad/harness-task-bidding.md §3.5): a won bid task, or any task it claimed.
+    pub async fn claim_report_gate(&self, session_id: &str) -> Option<String> {
+        let mut state = self.state.lock().await;
+        let now = support::now_millis();
+        let unreported: Vec<(String, String)> = state.claims.iter()
+            .filter(|c| c.session == session_id && c.expires > now)
+            .map(|c| (c.id.clone(), c.title.clone()))
+            .filter(|(id, _)| !state.claims_reported.contains(&(session_id.to_string(), id.clone()))
+                && !state.claims_asked.contains(&(session_id.to_string(), id.clone())))
+            .collect();
+        if unreported.is_empty() {
+            return None;
+        }
+        for (id, _) in &unreported {
+            state.claims_asked.insert((session_id.to_string(), id.clone()));
+        }
+        let shown: Vec<String> = unreported.iter().map(|(id, title)| format!("\"{title}\" ({id})")).collect();
+        Some(format!("Before you stop: you hold {} without a report: {}. Report with task_update: progress if you will \
+carry on (it keeps the claim), completed with the evidence (artifacts, commits, tests) if it is done, or failed with what \
+stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 { "a task" } else { "tasks" }, shown.join("; ")))
     }
 
     /// Forgets a task a session finished.
@@ -547,6 +603,63 @@ impl Resident {
 
     /// The session left something for the group (a note, a task, a result): the `Stop` gate is satisfied.
     /// Whether the `Stop` gate may hold `session_id` back for the `changes` verdict `verdict`: once per verdict.
+    /// Counts one read through `tool` by `agent` today (a call of one of [`READ_TOOLS`]); counts only.
+    pub async fn count_read(&self, agent: &str, tool: &str) {
+        if !READ_TOOLS.contains(&tool) {
+            return;
+        }
+        let day = support::now_millis() / 86_400_000;
+        let mut state = self.state.lock().await;
+        *state.reads.entry(day).or_default().entry(agent.to_string()).or_default().entry(tool.to_string()).or_default() += 1;
+        state.reads_dirty = true;
+    }
+
+    /// The read counts of the last `days` days: agent then tool then count.
+    pub async fn reads_since(&self, days: i64) -> BTreeMap<String, BTreeMap<String, u64>> {
+        let first = support::now_millis() / 86_400_000 - days.max(1) + 1;
+        let state = self.state.lock().await;
+        let mut out: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+        for (_, agents) in state.reads.range(first..) {
+            for (agent, tools) in agents {
+                for (tool, n) in tools {
+                    *out.entry(agent.clone()).or_default().entry(tool.clone()).or_default() += n;
+                }
+            }
+        }
+        out
+    }
+
+    /// Writes the read counts when they changed, keeping [`READS_DAYS`] days.
+    pub async fn flush_reads(&self) {
+        let mut state = self.state.lock().await;
+        if !state.reads_dirty {
+            return;
+        }
+        let oldest = support::now_millis() / 86_400_000 - READS_DAYS;
+        state.reads.retain(|day, _| *day > oldest);
+        state.reads_dirty = false;
+        let text = serde_json::to_string(&state.reads).unwrap_or_default();
+        let _ = std::fs::write(self.settings.home.join(READS_FILE), text);
+    }
+
+    /// Whether this resident has not yet tried to award `task` to `session`'s bid; marks it tried.
+    pub async fn bid_attempt_once(&self, task: &str, session_id: &str) -> bool {
+        self.state.lock().await.bid_attempts.insert((task.to_string(), session_id.to_string()))
+    }
+
+    /// Records that `session_id` won the bid on task `id`, for its next prompt.
+    pub async fn note_bid_won(&self, session_id: &str, id: &str, title: &str) {
+        self.state.lock().await.bids_won.push((session_id.to_string(), id.to_string(), title.to_string()));
+    }
+
+    /// The bids `session_id` won since its last prompt, as (task id, title); told once.
+    pub async fn take_bids_won(&self, session_id: &str) -> Vec<(String, String)> {
+        let mut state = self.state.lock().await;
+        let (mine, rest): (Vec<_>, Vec<_>) = state.bids_won.drain(..).partition(|(s, _, _)| s == session_id);
+        state.bids_won = rest;
+        mine.into_iter().map(|(_, id, title)| (id, title)).collect()
+    }
+
     pub async fn review_gate_once(&self, session_id: &str, verdict: &str) -> bool {
         let mut state = self.state.lock().await;
         let work = state.work.entry(session_id.to_string()).or_default();
@@ -1217,6 +1330,8 @@ pub async fn run_ticker(resident: std::sync::Arc<Resident>, mut stop: tokio::syn
             _ = every.tick() => {
                 resident.tick().await;
                 resident.flush_spaces().await;
+                bids::award_due(&resident).await;
+                resident.flush_reads().await;
                 ticks += 1;
                 if ticks.is_multiple_of(sweep_every) {
                     cache::sweep(&resident).await;

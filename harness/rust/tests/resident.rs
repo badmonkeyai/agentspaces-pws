@@ -1336,3 +1336,73 @@ fn the_data_cache_holds_what_sessions_read_and_edit() {
     assert!(!read["entries"].as_array().unwrap().is_empty(), "{read}");
     stop(resident);
 }
+
+/// Biddable tasks (srad/harness-task-bidding.md): two sessions of different harnesses bid; when the window closes the
+/// better bid (higher confidence, then lower estimate) gets the task, claimed for its session; finishing it writes its
+/// review request, which the winner's session may never take and the other harness takes at once; a reject returns
+/// the task to bidding for one more window. Reads are counted per agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_biddable_task_goes_to_the_better_bid_and_its_work_is_reviewed_by_another_harness() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{bids, coord, join, reviews, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-bids");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "bids"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let mut settings = Settings::new(base.dir.join("h"));
+    settings.bid_settle = Duration::from_secs(1);
+    let resident = std::sync::Arc::new(Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap());
+    let repo = base.repo();
+    let (claude, _) = resident.register(SessionRequest { harness: "claude-code".into(), session_id: "b1".into(),
+        cwd: Some(repo.clone()), repo: Some(repo.clone()), ..Default::default() }).await.unwrap();
+    let (codex, _) = resident.register(SessionRequest { harness: "codex".into(), session_id: "b2".into(),
+        cwd: Some(repo.clone()), repo: Some(repo.clone()), ..Default::default() }).await.unwrap();
+
+    let p = coord::Publish { title: "Add retry".into(), brief: Some("Retry 5xx with backoff".into()),
+        acceptance: Some("a test shows three retries".into()), ..Default::default() };
+    let no_criteria = coord::Publish { title: "No criteria".into(), ..Default::default() };
+    assert!(bids::publish(&resident, &claude, no_criteria, Duration::from_secs(1), 1).await.is_err(), "acceptance is required");
+    let task = bids::publish(&resident, &claude, p, Duration::from_secs(1), 1).await.unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+    let offer = |estimate, confidence| bids::Offer { estimate, confidence, approach: Some("backoff in Upload".into()), withdraw: false };
+    bids::bid(&resident, &claude, &id, offer(10, 60)).await.unwrap();
+    bids::bid(&resident, &codex, &id, offer(30, 90)).await.unwrap();
+    assert!(bids::bid(&resident, &codex, &id, offer(5, 99)).await.is_err(), "one bid per session");
+    let listed = bids::list(&resident, &claude, Some(&repo)).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["bids"].as_array().unwrap().len(), 2);
+
+    tokio::time::sleep(Duration::from_millis(1_200)).await; // the window closes
+    bids::award_due(&resident).await;
+    let mut won = Vec::new();
+    for _ in 0..100 {
+        won = resident.claims_of("b2").await;
+        if !won.is_empty() && resident.claims_of("b1").await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1_500)).await; // both takes judged
+    assert_eq!(resident.claims_of("b2").await.len(), 1, "the better bid (codex: 90 confident) holds the task");
+    assert!(resident.claims_of("b1").await.is_empty(), "the worse bid holds nothing");
+    assert_eq!(won[0].id, id);
+    assert_eq!(resident.take_bids_won("b2").await.len(), 1, "the winner is told on its next prompt");
+
+    // The winner finishes it: the review request comes with it, and the winner may never take it.
+    let done = coord::update(&resident, &codex, None, &id, coord::Update { status: "completed".into(),
+        note: Some("retry added".into()), tests: Some("3 passed".into()), ..Default::default() }).await.unwrap();
+    let review = done["review"].as_str().expect("a review request").to_string();
+    assert!(reviews::claim(&resident, &codex, &review).await.is_err(), "the winner never reviews its own bid task");
+    reviews::claim(&resident, &claude, &review).await.expect("another harness takes it at once");
+    let verdict = reviews::complete(&resident, &claude, &review, "reject", "no test of the retries", Vec::new()).await.unwrap();
+    let again = verdict["returnedToBidding"].as_str().expect("back to bidding").to_string();
+    let reopened = bids::list(&resident, &claude, Some(&repo)).await;
+    assert!(reopened.iter().any(|t| t["id"] == again.as_str() && t["round"] == 2), "{reopened:?}");
+
+    resident.count_read(&codex.agent, "cache_get").await;
+    resident.count_read(&codex.agent, "space_put").await; // not a read
+    let reads = resident.reads_since(1).await;
+    assert_eq!(reads.get(&codex.agent).and_then(|t| t.get("cache_get")), Some(&1));
+    assert!(reads.get(&codex.agent).is_some_and(|t| !t.contains_key("space_put")));
+    resident.close().await;
+}

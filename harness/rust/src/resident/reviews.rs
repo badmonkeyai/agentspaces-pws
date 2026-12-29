@@ -40,6 +40,10 @@ pub const BY_HARNESS: &str = "review.harness";
 pub const BY_SESSION: &str = "review.session";
 /// The verdicts a review gives.
 pub const VERDICTS: [&str; 3] = ["approve", "changes", "comment"];
+/// The verdict that fails a bid task's work and returns the task to bidding (srad/harness-task-bidding.md §3.4).
+pub const REJECT: &str = "reject";
+/// The tag on a verdict naming the task the review was for (the request's `parent`), when it names one.
+pub const REVIEWED_TASK: &str = "review.task";
 const REQUEST_TTL: Duration = Duration::from_secs(3 * 24 * 3600);
 const CLAIM_LEASE: Duration = Duration::from_secs(30 * 60);
 const RESULT_TTL: Duration = super::coord::RESULT_TTL;
@@ -64,12 +68,23 @@ fn own(view: &agentspaces::space::EntryView, session: &Snapshot) -> bool {
     text_tag(view.tags(), BY_SESSION).as_deref() == Some(session.session_id.as_str())
 }
 
+/// Whether a request is a bid task's review (srad/harness-task-bidding.md §3.4).
+fn bid_review(view: &agentspaces::space::EntryView) -> bool {
+    text_tag(view.tags(), super::bids::REVIEW_BID).is_some()
+}
+
 /// When `session` may take a request: at once for a session of another harness; when the grace ends for
-/// the requesting harness's sessions, the requester included.
+/// the requesting harness's sessions, the requester included. A bid task's review is never the winner's, and its
+/// harness waits the longer bid review grace.
 fn claimable_from(resident: &Resident, view: &agentspaces::space::EntryView, session: &Snapshot) -> i64 {
     let asked = stamp_order(view.issued()).0;
+    let bid = bid_review(view);
+    if bid && own(view, session) {
+        return i64::MAX;
+    }
     let same_harness = text_tag(view.tags(), BY_HARNESS).as_deref() == Some(session.harness.as_str());
-    if same_harness || own(view, session) { asked + resident.settings().review_grace.as_millis() as i64 } else { asked }
+    let grace = if bid { resident.settings().bid_review_grace } else { resident.settings().review_grace };
+    if same_harness || own(view, session) { asked + grace.as_millis() as i64 } else { asked }
 }
 
 fn request_view(resident: &Resident, view: &agentspaces::space::EntryView, task: &Task, session: &Snapshot) -> Value {
@@ -80,13 +95,22 @@ fn request_view(resident: &Resident, view: &agentspaces::space::EntryView, task:
         out["yours"] = json!(true);
     }
     let at = claimable_from(resident, view, session);
-    out["claimable"] = if at <= now_millis() { json!("now") }
+    out["claimable"] = if at == i64::MAX { json!("never: the winner does not review its own bid task") }
+        else if at <= now_millis() { json!("now") }
         else { json!(format!("after {} (left to another harness first)", iso_instant(at))) };
+    if bid_review(view) {
+        out["bidTask"] = json!(true);
+    }
     out
 }
 
 /// `review_request`: asks the group to review this session's work.
 pub async fn request(resident: &Resident, session: &Snapshot, r: Request) -> Result<Value, Fail> {
+    request_tagged(resident, session, r, Map::new()).await
+}
+
+/// [`request`] with `extra` tags besides the request's own (a bid task's review names its task).
+pub async fn request_tagged(resident: &Resident, session: &Snapshot, r: Request, extra: Map) -> Result<Value, Fail> {
     let mut redactions = 0;
     let task = Task {
         title: redact(resident, Some(&r.title), &mut redactions).unwrap_or_default(),
@@ -101,7 +125,7 @@ pub async fn request(resident: &Resident, session: &Snapshot, r: Request) -> Res
     };
     task.check().map_err(|e| Fail::bad(e.0))?;
     let review_space = resident.session_space(&session.session_id, space(resident)).await?;
-    let mut tags = Map::new();
+    let mut tags = extra;
     tags.insert(Cbor::Text(TASK_KEY.into()), Cbor::Text(random_key()));
     tags.insert(Cbor::Text(BY_HARNESS.into()), Cbor::Text(session.harness.clone()));
     tags.insert(Cbor::Text(BY_SESSION.into()), Cbor::Text(session.session_id.clone()));
@@ -148,6 +172,9 @@ pub async fn claim(resident: &Resident, session: &Snapshot, id: &str) -> Result<
         .filter(|v| !v.view().completed() && v.view().expires_at_millis() > now_millis())
         .ok_or_else(|| Fail::not_found(format!("no open review request {id}")))?;
     let at = claimable_from(resident, entry.view(), session);
+    if at == i64::MAX {
+        return Err(Fail::conflict("this is the review of your own bid task: a reviewer of another harness confirms it"));
+    }
     if at > now_millis() {
         return Err(Fail::conflict(format!(
             "left to another harness's session first; this session may take it after {}", iso_instant(at))));
@@ -173,12 +200,20 @@ review_complete with a verdict: approve, changes, or comment");
 /// `review_complete`: gives the verdict on a review this session took; it reaches the requester's inbox.
 pub async fn complete(resident: &Resident, session: &Snapshot, id: &str, verdict: &str, summary: &str,
                       findings: Vec<String>) -> Result<Value, Fail> {
-    if !VERDICTS.contains(&verdict) {
-        return Err(Fail::bad(format!("verdict is one of {}", VERDICTS.join(", "))));
-    }
     let review_space = resident.session_space(&session.session_id, space(resident)).await?;
     let taken = review_space.held(&EntryId::new(id), Duration::from_secs(2)).await?
         .ok_or_else(|| Fail::conflict(format!("this session does not hold review {id}: claim it first, or its claim lapsed")))?;
+    let bid = bid_review(taken.entry());
+    if !VERDICTS.contains(&verdict) && !(bid && verdict == REJECT) {
+        return Err(Fail::bad(format!("verdict is one of {}{}", VERDICTS.join(", "),
+            if bid { ", or reject (a bid task: back to bidding)" } else { "" })));
+    }
+    // The request's own fields, read before the take completes it: the task it was for names the verdict (so a
+    // reader ties a verdict to a bid task), and a reject returns a bid task to bidding.
+    let request = review_space.get_typed::<Task>(&EntryId::new(id)).await.ok().flatten()
+        .map(|v| (v.view().clone(), v.value().clone()));
+    let for_task = request.as_ref().and_then(|(_, t)| t.parent.clone());
+    let request_task = if bid && verdict == REJECT { request } else { None };
     let publisher = taken.entry().issuer().to_string();
     let mut redactions = 0;
     let result = TaskResult {
@@ -193,9 +228,19 @@ pub async fn complete(resident: &Resident, session: &Snapshot, id: &str, verdict
     result.check().map_err(|e| Fail::bad(e.0))?;
     let mut tags = Map::new();
     tags.insert(Cbor::Text(PUBLISHER.into()), Cbor::Text(publisher));
+    if let Some(task) = &for_task {
+        tags.insert(Cbor::Text(REVIEWED_TASK.into()), Cbor::Text(task.clone()));
+    }
     let written = taken.complete_with(&result, lease(RESULT_TTL), tags).await?;
     resident.shared_something(&session.session_id).await;
-    Ok(json!({"id": id, "verdict": verdict, "result": written.as_str(), "redactions": redactions}))
+    let mut out = json!({"id": id, "verdict": verdict, "result": written.as_str(), "redactions": redactions});
+    if let Some((view, request)) = request_task {
+        out["returnedToBidding"] = match super::bids::return_to_bidding(resident, session, &view, &request, summary).await {
+            Some(task) => task["id"].clone(),
+            None => json!("no: it failed in its second round; its publisher decides what next"),
+        };
+    }
+    Ok(out)
 }
 
 /// The latest verdict on this session's requests when it asks for changes and the session has not asked for a

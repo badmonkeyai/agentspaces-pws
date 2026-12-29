@@ -99,6 +99,9 @@ class HarnessVectorsTest {
                 "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", Data.DERIVED,
                 "the call graph of src/upload.py", 120_000, null, "bafkreifjjygv5f6o6rzv67d6oe5nonrdfcscx3m5x5bvv6qomyy5pfgl6m",
                 "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", true, "thr_123")));
+        samples.add(Map.entry("bid_full", new Bid("k-7f3a", 45, 80, "Add the retry in Upload.java with a test. " + UNICODE,
+                "codex", "thr_123")));
+        samples.add(Map.entry("bid_min", new Bid("k-7f3a", 1, 0, null, null, "s")));
         return samples;
     }
 

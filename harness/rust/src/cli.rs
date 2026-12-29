@@ -416,8 +416,8 @@ fn usage_table(answer: Answer, io: &mut Io<'_>) -> i32 {
         Answer::Ok { body: Some(body), .. } => body,
         other => return print(other, io),
     };
-    let _ = writeln!(io.out, "the last {} day(s): what each agent wrote to the group's spaces", body["days"]);
-    let _ = writeln!(io.out, "{:<34} {:>8} {:>8}  by the model", "agent", "model", "hooks");
+    let _ = writeln!(io.out, "the last {} day(s): what each agent wrote to the group's spaces, and read from them", body["days"]);
+    let _ = writeln!(io.out, "{:<34} {:>8} {:>8} {:>8}  by the model", "agent", "model", "hooks", "reads");
     for a in body["agents"].as_array().into_iter().flatten() {
         let chosen: Vec<String> = a["records"]
             .as_object()
@@ -426,8 +426,8 @@ fn usage_table(answer: Answer, io: &mut Io<'_>) -> i32 {
             .filter(|(_, c)| c["byModel"].as_u64().unwrap_or(0) > 0)
             .map(|(r, c)| format!("{r} {}", c["byModel"]))
             .collect();
-        let _ = writeln!(io.out, "{:<34} {:>8} {:>8}  {}", a["agent"].as_str().unwrap_or(""), a["byModel"].as_u64().unwrap_or(0),
-                         a["byHooks"].as_u64().unwrap_or(0),
+        let _ = writeln!(io.out, "{:<34} {:>8} {:>8} {:>8}  {}", a["agent"].as_str().unwrap_or(""), a["byModel"].as_u64().unwrap_or(0),
+                         a["byHooks"].as_u64().unwrap_or(0), a["reads"].as_u64().unwrap_or(0),
                          if chosen.is_empty() { "-".to_string() } else { chosen.join(", ") });
     }
     0

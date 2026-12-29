@@ -139,10 +139,10 @@ main h3 { font: 500 11px/1.3 var(--mono); letter-spacing: 0.12em; text-transform
 .chip, .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font: 500 10.5px/1.5 var(--mono);
   letter-spacing: 0.08em; text-transform: uppercase; border: 1px solid var(--ink); background: var(--lav2); color: var(--ink); white-space: nowrap; }
 .pill.open { background: var(--mint-soft); }
-.pill.invite, .st-claimed, .st-progress { background: var(--postit); }
-.pill.bad, .st-failed, .st-changes { background: var(--red-soft); color: var(--red); border-color: var(--red); }
-.st-open { background: var(--lav2); }
-.st-completed, .st-approve { background: var(--mint-soft); color: var(--green); border-color: var(--green); }
+.pill.invite, .st-claimed, .st-progress, .st-awarded, .st-completedunverified { background: var(--postit); }
+.pill.bad, .st-failed, .st-changes, .st-changesasked, .st-rejected { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+.st-open, .st-bidding, .st-awarding { background: var(--lav2); }
+.st-completed, .st-approve, .st-verified { background: var(--mint-soft); color: var(--green); border-color: var(--green); }
 .st-comment { background: var(--white); }
 .kind-harness { background: var(--lav); }
 .kind-team { background: var(--postit); }

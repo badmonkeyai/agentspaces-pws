@@ -264,7 +264,10 @@ async fn sessions(resident: &Resident, method: &Method, parts: &[String], body: 
         if parts[2] == "stop" && body["allowReminder"].as_bool() == Some(true) {
             let reason = match resident.stop_gate(&id).await {
                 Some(reason) => Some(reason),
-                None => super::reviews::stop_reason(resident, &session).await,
+                None => match super::reviews::stop_reason(resident, &session).await {
+                    Some(reason) => Some(reason),
+                    None => resident.claim_report_gate(&id).await,
+                },
             };
             if let Some(reason) = reason { out["stopGate"] = json!(reason); }
         }
@@ -449,7 +452,10 @@ sees who works on what. Reserve the files or worktree you will change (reserve),
         if !stop_active {
             let reason = match resident.stop_gate(&session.session_id).await {
                 Some(reason) => Some(reason),
-                None => super::reviews::stop_reason(resident, &session).await,
+                None => match super::reviews::stop_reason(resident, &session).await {
+                    Some(reason) => Some(reason),
+                    None => resident.claim_report_gate(&session.session_id).await,
+                },
             };
             if let Some(reason) = reason {
                 answer["stopGate"] = json!(reason);

@@ -230,7 +230,15 @@ impl Hook {
             Handler::Activity { extract, render } => {
                 let out = self.activity(input, client, env, extract, render).await;
                 if let Some(session_id) = text(input, "session_id") {
-                    cache::cache(client, &session_id, env, &cache::targets(self.harness, self.event, input)).await;
+                    let targets = cache::targets(self.harness, self.event, input);
+                    // After a read, what the group holds about the file rides back as context (Claude Code, Codex).
+                    if out.is_empty() && self.event == "PostToolUse" && matches!(self.harness, "claude-code" | "codex") {
+                        if let Some(about) = cache::cache_with_context(client, &session_id, env, &targets).await {
+                            return context_output(self.event, &about);
+                        }
+                        return out;
+                    }
+                    cache::cache(client, &session_id, env, &targets).await;
                 }
                 out
             }

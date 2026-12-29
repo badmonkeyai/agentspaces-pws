@@ -19,6 +19,7 @@ import ai.badmonkey.agentspaces.agent.AgentSpaces;
 import ai.badmonkey.agentspaces.api.space.Space;
 import ai.badmonkey.agentspaces.api.space.Template;
 import ai.badmonkey.agentspaces.harness.records.Activity;
+import ai.badmonkey.agentspaces.harness.records.Bid;
 import ai.badmonkey.agentspaces.harness.records.Checkpoint;
 import ai.badmonkey.agentspaces.harness.records.Note;
 import ai.badmonkey.agentspaces.harness.records.Presence;
@@ -52,6 +53,8 @@ final class ActivityView {
 
     static final String TASKS = "harness-tasks";
     static final String REVIEWS = "harness-reviews";
+    /** Biddable tasks and their bids (srad/harness-task-bidding.md). */
+    static final String BIDS = "harness-bids";
     static final String RESERVATIONS = "harness-reservations";
     static final String CHECKPOINTS = "harness-checkpoints";
     static final String TEAM = "team-";
@@ -95,6 +98,7 @@ final class ActivityView {
         tasks.removeAll();
         sorted.stream().limit(TASKS_SHOWN).forEach(tasks::add);
         out.set("reviews", context.spaceNames().contains(REVIEWS) ? tasks(context, REVIEWS, now) : JSON.createArrayNode());
+        out.set("bids", context.spaceNames().contains(BIDS) ? bids(context, now) : JSON.createArrayNode());
         out.set("reservations", reservations(context));
         out.set("notes", notes(context));
         out.set("live", live(context));
@@ -241,6 +245,108 @@ final class ActivityView {
             row.put("status", r.review() != null && !r.review().isBlank() ? r.review() : text(r.status()));
         }
         return out;
+    }
+
+    /**
+     * The biddable tasks (srad/harness-task-bidding.md §3.6), newest first: each with its window, its bids, the
+     * winner once a bid holds it, and its state: bidding, awarding, awarded, completed unverified, verified, changes
+     * asked, rejected, or failed. A verdict names the task its review was for in its {@code review.task} tag.
+     */
+    private static ArrayNode bids(AgentSpaces.GroupContext context, long now) {
+        Space space = context.space(BIDS);
+        Map<String, List<Bid>> byKey = new HashMap<>();
+        for (Space.Entry<Bid> e : space.readAllEntries(Template.of(Bid.class), SCAN)) {
+            byKey.computeIfAbsent(e.value().task(), k -> new ArrayList<>()).add(e.value());
+        }
+        Map<String, String> verdicts = new HashMap<>();
+        Map<String, ai.badmonkey.agentspaces.common.hlc.HlcTimestamp> verdictAt = new HashMap<>();
+        if (context.spaceNames().contains(REVIEWS)) {
+            for (Space.Entry<Result> e : context.space(REVIEWS).readAllEntries(Template.of(Result.class), SCAN)) {
+                String task = e.tags() == null ? null : e.tags().get("review.task");
+                if (task != null && e.value().review() != null
+                        && (verdictAt.get(task) == null || e.issued().compareTo(verdictAt.get(task)) > 0)) {
+                    verdicts.put(task, e.value().review());
+                    verdictAt.put(task, e.issued());
+                }
+            }
+        }
+        List<ObjectNode> rows = new ArrayList<>();
+        List<Map.Entry<Space.Entry<Task>, Optional<TakeClaim>>> all = new ArrayList<>();
+        for (Space.Entry<Task> e : space.readAllEntries(Template.of(Task.class), SCAN)) {
+            all.add(Map.entry(e, Optional.empty()));
+        }
+        if (space instanceof ReplicatedSpace replicated) {
+            for (ReplicatedSpace.ClaimedEntry<Task> c : replicated.claimedEntries(Template.of(Task.class), SCAN)) {
+                all.add(Map.entry(c.entry(), Optional.of(c.claim())));
+            }
+        }
+        for (Map.Entry<Space.Entry<Task>, Optional<TakeClaim>> held : all) {
+            Space.Entry<Task> e = held.getKey();
+            Map<String, String> tags = e.tags() == null ? Map.of() : e.tags();
+            long closes = parse(tags.get("bids.closes"));
+            ObjectNode row = JSON.createObjectNode();
+            row.put("id", e.entryId().toString());
+            row.put("title", e.value().title());
+            row.put("repo", text(e.value().repo()));
+            row.put("by", by(e));
+            row.put("at", at(e));
+            row.put("closes", Instant.ofEpochMilli(closes).toString());
+            row.put("round", tags.getOrDefault("bids.round", "1"));
+            held.getValue().ifPresentOrElse(c -> {
+                row.put("state", "awarded");
+                row.put("winner", local(String.valueOf(c.holder())));
+                row.put("winningBid", c.bid());
+            }, () -> row.put("state", now < closes ? "bidding" : "awarding"));
+            ArrayNode bids = row.putArray("bids");
+            for (Bid b : byKey.getOrDefault(tags.getOrDefault("task.key", ""), List.of())) {
+                ObjectNode line = bids.addObject();
+                line.put("harness", text(b.harness()));
+                line.put("estimate", b.estimate());
+                line.put("confidence", b.confidence());
+                line.put("approach", text(b.approach()));
+                line.put("score", b.score());
+            }
+            rows.add(row);
+        }
+        for (Space.Entry<Result> e : space.readAllEntries(Template.of(Result.class), SCAN)) {
+            Result r = e.value();
+            Map<String, String> tags = e.tags() == null ? Map.of() : e.tags();
+            ObjectNode row = JSON.createObjectNode();
+            row.put("id", r.task());
+            row.put("title", tags.getOrDefault("task.title", text(r.summary())));
+            row.put("summary", text(r.summary()));
+            row.put("by", by(e));
+            row.put("at", at(e));
+            String verdict = verdicts.get(r.task());
+            row.put("state", Result.FAILED.equals(r.status()) ? "failed"
+                    : "approve".equals(verdict) ? "verified"
+                    : "changes".equals(verdict) ? "changes asked"
+                    : "reject".equals(verdict) ? "rejected"
+                    : "completed, unverified");
+            row.put("winner", by(e));
+            ArrayNode bids = row.putArray("bids");
+            for (Bid b : byKey.getOrDefault(tags.getOrDefault("task.key", ""), List.of())) {
+                ObjectNode line = bids.addObject();
+                line.put("harness", text(b.harness()));
+                line.put("estimate", b.estimate());
+                line.put("confidence", b.confidence());
+                line.put("approach", text(b.approach()));
+                line.put("score", b.score());
+            }
+            rows.add(row);
+        }
+        rows.sort(Comparator.comparing((ObjectNode r) -> r.path("at").asText()).reversed());
+        ArrayNode out = JSON.createArrayNode();
+        rows.stream().limit(TASKS_SHOWN).forEach(out::add);
+        return out;
+    }
+
+    private static long parse(String millis) {
+        try {
+            return millis == null ? 0 : Long.parseLong(millis);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static ArrayNode reservations(AgentSpaces.GroupContext context) {

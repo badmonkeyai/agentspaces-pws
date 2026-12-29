@@ -101,8 +101,31 @@ pub async fn cache_file(resident: &Resident, session: &Snapshot, path: &str, kin
     // A file in a repository is a version of that repository's tree (harness-file-history); the text is redacted
     // first, as everything the cache writes is.
     let redacted = resident.redactor.redact(Some(&text));
-    if let Some(mut done) = super::files::record(resident, session, &rel, &redacted.text.unwrap_or_default(), kind).await? {
+    let redacted_text = redacted.text.unwrap_or_default();
+    // On a read, what the group holds about the file (srad/harness-task-bidding.md §3.5): another session's current
+    // copy that differs from this disk, and the notes that name the file; the hook shows them to the model.
+    let mut about = Vec::new();
+    if kind == Data::SOURCE && by_hook {
+        if let Ok(Some(held)) = super::files::get(resident, session, &rel, None, 0, None, None).await {
+            let current = &held["current"];
+            if current["session"].as_str().is_some_and(|s| s != session.session_id)
+                && current["sha256"].as_str().is_some_and(|sha| sha != sha256(redacted_text.as_bytes()))
+            {
+                about.push(format!("- the group's current copy of {rel} was written by {} at {} and differs from your disk: \
+cache_get {rel} to read it, and file_history {rel} for its versions.",
+                    current["harness"].as_str().unwrap_or("another session"), current["at"].as_str().unwrap_or("")));
+            }
+        }
+        let notes = super::coord::file_notes(resident, session, &rel, 2).await;
+        if !notes.is_empty() {
+            about.push(format!("- notes about {rel}: {}. Read them (space_get).", notes.join("; ")));
+        }
+    }
+    if let Some(mut done) = super::files::record(resident, session, &rel, &redacted_text, kind).await? {
         done["redacted"] = json!(redacted.count > 0);
+        if !about.is_empty() {
+            done["about"] = json!(about);
+        }
         return Ok(done);
     }
     store(resident, session, rel, kind, text, None, None, None, by_hook).await

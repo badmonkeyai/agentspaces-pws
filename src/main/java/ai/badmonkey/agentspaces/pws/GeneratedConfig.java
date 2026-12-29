@@ -38,7 +38,7 @@ final class GeneratedConfig {
      */
     static final List<String> SPACES = List.of("harness-notes", "harness-tasks", "harness-reservations",
             "harness-presence", "harness-live", SpaceRegistrar.SPACES, "harness-checkpoints", "harness-reviews", FileShare.NOTICE_SPACE,
-            DATA_SPACE);
+            DATA_SPACE, ActivityView.BIDS);
 
     private GeneratedConfig() {
     }

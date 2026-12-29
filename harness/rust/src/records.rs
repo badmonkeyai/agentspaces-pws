@@ -222,6 +222,51 @@ impl Record for Result {
     }
 }
 
+/// A session's bid on a biddable task (srad/harness-task-bidding.md §3.2): minutes of work, how sure the bidder is
+/// that it meets the acceptance criteria, and one line on how. `task` is the task's key (`task.key` tag).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
+#[entry(schema = "aspace:harness/Bid@1")]
+pub struct Bid {
+    pub task: String,
+    pub estimate: i32,
+    pub confidence: i32,
+    pub approach: Option<String>,
+    pub harness: Option<String>,
+    pub session: String,
+}
+
+impl Bid {
+    /// The longest estimate, in minutes.
+    pub const MAX_ESTIMATE: i32 = 480;
+    /// The longest approach, in characters.
+    pub const MAX_APPROACH: usize = 280;
+
+    /// The bid of the `AUCTION` take this bid becomes: confidence first, then the estimate; lower wins.
+    pub fn score(&self) -> f64 {
+        f64::from(100 - self.confidence) * 1000.0 + f64::from(self.estimate)
+    }
+}
+
+impl Record for Bid {
+    const NAME: &'static str = "Bid";
+
+    fn check(&self) -> std::result::Result<(), RecordError> {
+        required(&self.task, "task")?;
+        if !(1..=Self::MAX_ESTIMATE).contains(&self.estimate) {
+            return Err(RecordError(format!("estimate must be 1 to {} minutes: {}", Self::MAX_ESTIMATE, self.estimate)));
+        }
+        if !(0..=100).contains(&self.confidence) {
+            return Err(RecordError(format!("confidence must be 0 to 100: {}", self.confidence)));
+        }
+        if self.approach.as_deref().is_some_and(|a| a.chars().count() > Self::MAX_APPROACH) {
+            return Err(RecordError(format!("approach holds more than {} characters", Self::MAX_APPROACH)));
+        }
+        short(self.harness.as_deref(), "harness")?;
+        required(&self.session, "session")?;
+        short(Some(&self.session), "session")
+    }
+}
+
 /// A claim on a worktree, a file, or an environment (`worktree:`, `file:`, `env:`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
 #[entry(schema = "aspace:harness/Reservation@1")]
@@ -460,7 +505,7 @@ impl Record for Data {
 
 /// The schema names of the harness records, in the order D4 lists them, then Activity (D12), SpaceInfo (D13) and
 /// Data (D14).
-pub const SCHEMAS: [&str; 10] = [
+pub const SCHEMAS: [&str; 11] = [
     schema!("Note"),
     schema!("Task"),
     schema!("Progress"),
@@ -471,6 +516,7 @@ pub const SCHEMAS: [&str; 10] = [
     schema!("Activity"),
     schema!("SpaceInfo"),
     schema!("Data"),
+    schema!("Bid"),
 ];
 
 /// A registry of every harness record, for a reader of many.
@@ -487,6 +533,7 @@ pub fn registry() -> agentspaces::entry::Registry {
         .and_then(|r| r.register::<Activity>())
         .and_then(|r| r.register::<SpaceInfo>())
         .and_then(|r| r.register::<Data>())
+        .and_then(|r| r.register::<Bid>())
         .expect("the harness schema names are distinct");
     registry
 }

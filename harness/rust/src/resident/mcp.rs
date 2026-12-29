@@ -44,7 +44,8 @@ space_search, and reuse what the group already holds before redoing it (finished
 status done, published artifacts with list_content and read_content, a file's cached copy and versions with cache_get \
 and file_history); claim a task that matches your goal (task_claim), or task_publish the work with acceptance criteria and \
 claim it yourself; reserve the files you work on; space_put notes for decisions, criteria, gotchas, and how parts of the \
-code work (with path); task_update progress and finish the task with its evidence. Start the text of each note, task \
+code work (with path); task_update progress and finish the task with its evidence; a biddable task (task_list biddable) takes bids with \
+task_bid, goes to the best bid, and is reviewed by another harness when done. Start the text of each note, task \
 brief, task update, review request and verdict with \"From <your agent id>: \" (the id session_context names). When you finish a change worth a \
 second look, review_request it; take the review requests offered to you (review_claim, review_complete), since \
 harnesses review each other's work first. Data to share with the group's other clients (the Groovy console, other \
@@ -107,9 +108,11 @@ fn tools() -> Value {
             "inputs": {"type": "array", "items": {"type": "string"}, "description": "Artifact roots the task works from"},
             "ref": {"type": "string", "description": "A branch or commit the work starts from"},
             "parent": {"type": "string", "description": "The id of the task this one is part of"},
-            "ttl": {"type": "string", "description": "How long it waits to be claimed, such as 2d; 7d by default"}}}},
+            "ttl": {"type": "string", "description": "How long it waits to be claimed, such as 2d; 7d by default"},
+            "bidding": {"type": "boolean", "description": "Open it to bids instead of first claim: sessions task_bid until the window closes, the best bid (highest confidence, then lowest estimate) gets it, and a reviewer of another harness confirms the finished work. Needs acceptance criteria"},
+            "window": {"type": "string", "description": "With bidding: how long bids are taken, such as 10m (1m to 60m; 10m by default)"}}}},
         {"name": "task_list",
-         "description": "The group's open tasks, newest first (status open), or the results of finished ones (status done). Each task says who published it and whether from this machine, with the start of its brief; full gives whole briefs and acceptance criteria.",
+         "description": "The group's open tasks, newest first (status open), with the biddable ones under biddable (their bids and when bidding closes), or the results of finished ones (status done): read these before redoing work. Each task says who published it and whether from this machine, with the start of its brief; full gives whole briefs and acceptance criteria.",
          "inputSchema": {"type": "object", "properties": {
             "space": {"type": "string", "description": "data (the open space every client of the group shares), or a space created with space_create; the default space when absent"},
             "status": {"type": "string", "enum": ["open", "done"]},
@@ -137,6 +140,14 @@ fn tools() -> Value {
             "artifacts": {"type": "array", "items": {"type": "string"}, "description": "Artifact roots, from publish_content"},
             "commits": {"type": "array", "items": {"type": "string"}},
             "tests": {"type": "string", "description": "A short test summary; the full log as an artifact"}}}},
+        {"name": "task_bid",
+         "description": "Bids on a biddable task (task_list shows them under biddable): how many minutes the work takes you, how sure you are (0 to 100) that you meet its acceptance criteria, and one line on how. Bid honestly: the best bid gets the task when the window closes, and a reviewer of another harness checks the work. One bid per task; withdraw to change it.",
+         "inputSchema": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "string", "description": "The biddable task's id"},
+            "estimate": {"type": "integer", "minimum": 1, "maximum": 480, "description": "Minutes of work"},
+            "confidence": {"type": "integer", "minimum": 0, "maximum": 100, "description": "How sure you are to meet the acceptance criteria"},
+            "approach": {"type": "string", "description": "One line on how, at most 280 characters"},
+            "withdraw": {"type": "boolean", "description": "Withdraw this session's bid instead"}}}},
         {"name": "review_request",
          "description": "Asks the group to review this session's work: what changed, what to check it against, and where it is (artifact roots, commits). For the first minute only a session of another harness may take it; then any session, this one included, so if no one has taken it after the minute, review it yourself. The verdict reaches task_inbox.",
          "inputSchema": {"type": "object", "required": ["title", "brief"], "properties": {
@@ -156,10 +167,10 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "required": ["id"], "properties": {
             "id": {"type": "string", "description": "The request's id, from review_list"}}}},
         {"name": "review_complete",
-         "description": "Gives the verdict on a review this session claimed: approve, changes (what must change), or comment. It reaches the requester's inbox.",
+         "description": "Gives the verdict on a review this session claimed: approve, changes (what must change), or comment; on a bid task's review also reject (the work fails and the task returns to bidding). It reaches the requester's inbox.",
          "inputSchema": {"type": "object", "required": ["id", "verdict", "summary"], "properties": {
             "id": {"type": "string"},
-            "verdict": {"type": "string", "enum": ["approve", "changes", "comment"]},
+            "verdict": {"type": "string", "enum": ["approve", "changes", "comment", "reject"]},
             "summary": {"type": "string", "description": "The review: what was checked, what was found"},
             "findings": {"type": "array", "items": {"type": "string"}, "description": "Artifact roots or notes with the detail"}}}},
         {"name": "reserve",
@@ -386,6 +397,13 @@ fn compact_inbox(mut answer: Value, full: bool) -> Value {
 }
 
 async fn call_tool(resident: &Resident, caller: &Caller, name: &str, args: &Value) -> Result<Value, Fail> {
+    // Reads of what the group holds are counted per agent (counts only), so `agentspaces usage` shows reuse.
+    if super::READ_TOOLS.contains(&name)
+        && let Ok(session) = resident.attribute(None, Some(caller.harness.as_deref().unwrap_or("mcp")),
+            caller.project.as_deref(), caller.client.as_deref()).await
+    {
+        resident.count_read(&session.agent, name).await;
+    }
     match name {
         "space_search" => {
             let space = super::created::resolve(resident, string(args, "space")?.as_deref(),
@@ -433,7 +451,7 @@ async fn call_tool(resident: &Resident, caller: &Caller, name: &str, args: &Valu
         }
         "session_context" | "task_publish" | "task_inbox" | "task_claim" | "task_update" | "reserve" | "release" | "publish_content"
         | "fetch_content" | "space_create" | "review_request" | "review_list" | "review_claim" | "review_complete"
-        | "cache_get" | "cache_put" | "file_history" => {
+        | "cache_get" | "cache_put" | "file_history" | "task_bid" => {
             let session = resident
                 .attribute(None, Some(caller.harness.as_deref().unwrap_or("mcp")), caller.project.as_deref(),
                            caller.client.as_deref())
@@ -451,9 +469,24 @@ async fn call_tool(resident: &Resident, caller: &Caller, name: &str, args: &Valu
             super::data::read(resident, &required(args, "schema")?, &tags,
                 integer(args, "limit", 20)?.clamp(1, 100) as usize).await
         }
-        "task_list" => Ok(compact_tasks(super::coord::list(resident, string(args, "space")?.as_deref(),
-            string(args, "status")?.as_deref(), string(args, "repo")?.as_deref(),
-            integer(args, "limit", 20)?.clamp(1, 200) as usize).await?, boolean(args, "full")?)),
+        "task_list" => {
+            let space = string(args, "space")?;
+            let status = string(args, "status")?;
+            let repo = string(args, "repo")?;
+            let mut answer = compact_tasks(super::coord::list(resident, space.as_deref(), status.as_deref(), repo.as_deref(),
+                integer(args, "limit", 20)?.clamp(1, 200) as usize).await?, boolean(args, "full")?);
+            // The biddable tasks ride along with the open ones (srad/harness-task-bidding.md).
+            if space.is_none() && status.as_deref().is_none_or(|s| s == "open")
+                && let Ok(session) = resident.attribute(None, Some(caller.harness.as_deref().unwrap_or("mcp")),
+                    caller.project.as_deref(), caller.client.as_deref()).await
+            {
+                let biddable = super::bids::list(resident, &session, repo.as_deref()).await;
+                if !biddable.is_empty() {
+                    answer["biddable"] = Value::Array(biddable);
+                }
+            }
+            Ok(answer)
+        }
         "list_content" => super::content::list(resident, string(args, "task")?.as_deref(), string(args, "kind")?.as_deref(),
             string(args, "query")?.as_deref(), integer(args, "limit", 20)?.clamp(1, 200) as usize).await,
         "describe_content" => super::content::describe(resident, &required(args, "root")?).await,
@@ -518,17 +551,43 @@ async fn session_tool(resident: &Resident, session: &super::Snapshot, name: &str
                 "capabilities":{"context":"model-requested","completionReminder":"native-hook-dependent","privateTranscripts":false},
                 "beforeFinish":"Leave useful notes, report held tasks with evidence, request/read reviews and release reservations. task_inbox marks deliveries read only when explicitly called."}))
         }
-        "task_publish" => coord::publish(resident, session, coord::Publish {
-            title: required(args, "title")?,
-            brief: Some(required(args, "brief")?),
-            requires: strings(args, "requires")?,
-            acceptance: string(args, "acceptance")?,
-            inputs: strings(args, "inputs")?,
-            reference: string(args, "ref")?,
-            parent: string(args, "parent")?,
-            ttl: duration(args, "ttl")?,
-            space: string(args, "space")?,
-        }).await,
+        "task_publish" => {
+            let p = coord::Publish {
+                title: required(args, "title")?,
+                brief: Some(required(args, "brief")?),
+                requires: strings(args, "requires")?,
+                acceptance: string(args, "acceptance")?,
+                inputs: strings(args, "inputs")?,
+                reference: string(args, "ref")?,
+                parent: string(args, "parent")?,
+                ttl: duration(args, "ttl")?,
+                space: string(args, "space")?,
+            };
+            if boolean(args, "bidding")? {
+                if p.space.is_some() {
+                    return Err(Fail::bad("a biddable task goes in the group's bid space; leave space out"));
+                }
+                let window = duration(args, "window")?.unwrap_or(super::bids::DEFAULT_WINDOW);
+                if window < super::bids::MIN_WINDOW || window > super::bids::MAX_WINDOW {
+                    return Err(Fail::bad("window must be between 1m and 60m"));
+                }
+                super::bids::publish(resident, session, p, window, 1).await
+            } else {
+                coord::publish(resident, session, p).await
+            }
+        }
+        "task_bid" => {
+            let withdraw = boolean(args, "withdraw")?;
+            let id = required(args, "id")?;
+            let (estimate, confidence) = if withdraw { (1, 0) } else {
+                let need = |field: &str| args.get(field).and_then(Value::as_i64)
+                    .ok_or_else(|| Fail::bad(format!("{field} is required to bid")));
+                (need("estimate")? as i32, need("confidence")? as i32)
+            };
+            super::bids::bid(resident, session, &id, super::bids::Offer {
+                estimate, confidence, approach: string(args, "approach")?, withdraw,
+            }).await
+        }
         "task_inbox" => Ok(compact_inbox(coord::inbox(resident, session, string(args, "space")?.as_deref(), true).await?,
             boolean(args, "full")?)),
         "task_claim" => coord::claim(resident, session, string(args, "space")?.as_deref(), &required(args, "id")?,
@@ -644,10 +703,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn twenty_nine_tools_two_resources_two_templates() {
+    fn thirty_tools_two_resources_two_templates() {
         let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["session_context", "space_search", "space_get", "space_put", "peer_discover", "live_sessions", "live_activity",
-            "task_publish", "task_list", "task_inbox", "task_claim", "task_update", "review_request", "review_list",
+            "task_publish", "task_list", "task_inbox", "task_claim", "task_update", "task_bid", "review_request", "review_list",
             "review_claim", "review_complete", "reserve", "release", "publish_content",
             "list_content", "describe_content", "read_content", "fetch_content", "data_read", "cache_get", "file_history", "cache_put", "space_create", "space_list"]);
         assert_eq!(resources().as_array().unwrap().len(), 2);

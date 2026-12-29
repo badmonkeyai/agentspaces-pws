@@ -62,6 +62,7 @@ fn every_record_vector_round_trips_byte_for_byte() {
             "Activity" => round_trip::<records::Activity>(vector),
             "SpaceInfo" => round_trip::<records::SpaceInfo>(vector),
             "Data" => round_trip::<records::Data>(vector),
+            "Bid" => round_trip::<records::Bid>(vector),
             other => panic!("a vector of an unknown record: {other}"),
         }
         if !seen.contains(&record) {
@@ -71,7 +72,7 @@ fn every_record_vector_round_trips_byte_for_byte() {
     let schemas: Vec<String> = seen.iter().map(|r| format!("aspace:harness/{r}@1")).collect();
     assert_eq!(schemas, records::SCHEMAS, "a vector for every record, in the order D4 lists them");
     assert!(records::SCHEMAS.iter().all(|s| s.starts_with(records::NAMESPACE) && s.ends_with("@1")));
-    assert_eq!(records::registry().len(), 10);
+    assert_eq!(records::registry().len(), 11);
 }
 
 #[test]

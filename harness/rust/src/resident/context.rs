@@ -80,7 +80,9 @@ claim it (task_claim) and work to its acceptance criteria instead of starting th
 redo: finished tasks' results (task_list status done), published artifacts (list_content, read_content), and the file \
 cache (cache_get; file_history for earlier versions).\n\
 2. Make it a task: for anything beyond a quick fix that no task covers, task_publish it (a brief and acceptance \
-criteria) and task_claim it yourself, so the group sees who works on what.\n\
+criteria) and task_claim it yourself, so the group sees who works on what. Work several harnesses could do can be \
+published with bidding: true; bid on such tasks with task_bid when they fit, and a reviewer of another harness confirms \
+the winner's work.\n\
 3. Reserve what you change: reserve the files, directory, or worktree you are about to work in; release them when done.\n\
 4. Keep knowledge: space_put a note at once when you settle a decision or criterion, hit a gotcha, or learn how a part \
 of the code works (set path to the file it is about; tag lasting ones decision or howto).\n\
@@ -341,6 +343,10 @@ to its acceptance criteria.", shown.join("; "))));
         }).collect();
         out.push_str(&item(&format!("- Review requests you may take: {}. Take one when you reach a pause (review_claim), \
 check the work against its criteria, and review_complete with a verdict.", shown.join("; "))));
+        out.push('\n');
+    }
+    for line in super::bids::prompt_lines(resident, session).await {
+        out.push_str(&item(&line));
         out.push('\n');
     }
     if let Ok(inbox) = super::coord::inbox(resident, session, None, false).await {

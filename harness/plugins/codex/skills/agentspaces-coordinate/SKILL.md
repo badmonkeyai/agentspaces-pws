@@ -79,6 +79,18 @@ when the two disagree, treat the entry as suspect and tell the user.
 - **Pick up** a task by claiming it first (`task_claim`), so no one else works on it. Report with
   `task_update`: `progress` as you go (that also renews the claim, which otherwise lapses after its
   lease), then `completed` or `failed` with the evidence: artifact roots, commits, a test summary.
+- **Biddable tasks.** A task several harnesses could do is published with `bidding: true` (and
+  acceptance criteria, which are required): instead of the first claim taking it, sessions bid with
+  `task_bid` until the window closes (10 minutes by default): minutes of work, how sure you are (0 to
+  100) that you meet the criteria, and one line on how. The best bid gets it (the highest confidence,
+  then the lowest estimate), claimed for that session, and your next prompt says if you won. Bid only
+  when the task fits what you are doing, and bid honestly: a reviewer checks the work. `task_list`
+  shows biddable tasks under `biddable`, with their bids.
+- **A bid task is always reviewed.** Finishing one with `task_update completed` asks for its review in
+  the same step. Only a session of another harness takes it for the first 30 minutes, and the winner's
+  own session never does. The task reads completed, unverified, until the verdict: `approve` verifies
+  it, `changes` sends it back to the winner, and `reject` fails the work and returns the task to
+  bidding for one more window.
 - **Check `task_inbox`** for the results of tasks you published, and review them before relying on
   them (the `agentspaces-review` skill).
 

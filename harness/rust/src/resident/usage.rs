@@ -61,18 +61,24 @@ pub async fn report(resident: &Resident, days: i64) -> Value {
             table.entry(local_name(&publisher).to_string()).or_default().entry("Artifact".into()).or_default().1 += 1;
         }
     }
+    let reads = resident.reads_since(days).await;
+    for agent in reads.keys() {
+        table.entry(agent.clone()).or_default();
+    }
     let agents: Vec<Value> = table
         .into_iter()
         .map(|(agent, records)| {
+            let read = reads.get(&agent).cloned().unwrap_or_default();
+            let read_total: u64 = read.values().sum();
             let hooks: u64 = records.values().map(|c| c.0).sum();
             let model: u64 = records.values().map(|c| c.1).sum();
             let detail: serde_json::Map<String, Value> = records
                 .into_iter()
                 .map(|(r, (h, m))| (r, json!({"byHooks": h, "byModel": m})))
                 .collect();
-            json!({"agent": agent, "byHooks": hooks, "byModel": model, "records": detail})
+            json!({"agent": agent, "byHooks": hooks, "byModel": model, "records": detail, "reads": read_total, "readsByTool": read})
         })
         .collect();
     json!({"days": days.max(1), "agents": agents,
-           "note": "byModel counts what the model chose to write (notes, tasks, results, reservations it asked for, spaces, artifacts); byHooks what the hooks wrote for it"})
+           "note": "byModel counts what the model chose to write (notes, tasks, results, reservations it asked for, spaces, artifacts); byHooks what the hooks wrote for it; reads counts the calls that read what the group holds (searches, task lists, the file cache, artifacts, the data space), never what was read"})
 }

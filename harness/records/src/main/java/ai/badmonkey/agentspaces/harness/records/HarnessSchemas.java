@@ -43,11 +43,11 @@ public final class HarnessSchemas implements SchemaRegistry {
 
     /**
      * The harness records, in the order D4 lists them, then {@link Activity} (D12), {@link SpaceInfo} (D13) and
-     * {@link Data} (D14).
+     * {@link Data} (D14), then {@link Bid} (srad/harness-task-bidding.md).
      */
     public static final List<Class<? extends Record>> RECORDS = List.of(
             Note.class, Task.class, Progress.class, Result.class, Reservation.class, Presence.class,
-            Checkpoint.class, Activity.class, SpaceInfo.class, Data.class);
+            Checkpoint.class, Activity.class, SpaceInfo.class, Data.class, Bid.class);
 
     private static final String DEFAULT_SUFFIX = "#v1";
 

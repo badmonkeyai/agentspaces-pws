@@ -114,7 +114,7 @@ Every harness gets the same MCP tools from the `agentspaces` server; the full li
 | Job | Tools |
 |---|---|
 | Orient | `session_context`, `task_list`, `space_search`, `space_get`, `peer_discover`, `live_sessions`, `live_activity` |
-| Own work | `task_publish`, `task_claim`, `task_update`, `task_inbox` |
+| Own work | `task_publish` (with `bidding` for a biddable task), `task_bid`, `task_claim`, `task_update`, `task_inbox` |
 | Avoid collisions | `reserve`, `release` |
 | Keep knowledge | `space_put` (notes), `space_create` and `space_list` (team spaces) |
 | Share files and data | `publish_content`, `list_content`, `describe_content`, `read_content`, `fetch_content`, `data_read` |

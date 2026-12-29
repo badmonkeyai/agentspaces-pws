@@ -131,6 +131,14 @@ pub(crate) fn redact(resident: &Resident, text: Option<&str>, count: &mut usize)
 
 /// `task_publish`: writes a `Task` as `session`'s agent; answers it as `task_list` shows it.
 pub async fn publish(resident: &Resident, session: &Snapshot, p: Publish) -> Result<Value, Fail> {
+    let settings = resident.settings();
+    let name = super::created::resolve(resident, p.space.as_deref(), &settings.spaces.tasks).await?;
+    publish_in(resident, session, p, &name, Map::new()).await
+}
+
+/// [`publish`] into the space `name`, with `extra` tags besides the task's own.
+pub(crate) async fn publish_in(resident: &Resident, session: &Snapshot, p: Publish, name: &str, extra: Map)
+                               -> Result<Value, Fail> {
     let ttl = p.ttl.unwrap_or(TASK_TTL);
     if ttl < Duration::from_secs(60) || ttl > Duration::from_secs(30 * 24 * 3600) {
         return Err(Fail::bad("ttl must be between 1 minute and 30 days"));
@@ -148,10 +156,8 @@ pub async fn publish(resident: &Resident, session: &Snapshot, p: Publish) -> Res
         parent: p.parent,
     };
     task.check().map_err(|e| Fail::bad(e.0))?;
-    let settings = resident.settings();
-    let name = super::created::resolve(resident, p.space.as_deref(), &settings.spaces.tasks).await?;
-    let space = resident.session_space(&session.session_id, &name).await?;
-    let mut tags = Map::new();
+    let space = resident.session_space(&session.session_id, name).await?;
+    let mut tags = extra;
     tags.insert(Cbor::Text(TASK_KEY.into()), Cbor::Text(random_key()));
     tags.insert(Cbor::Text("harness".into()), Cbor::Text(session.harness.clone()));
     if let Some(repo) = &session.repo {
@@ -295,13 +301,22 @@ pub async fn claim(resident: &Resident, session: &Snapshot, space: Option<&str>,
 /// with the `Result` written in the same step.
 pub async fn update(resident: &Resident, session: &Snapshot, space: Option<&str>, id: &str, u: Update)
                     -> Result<Value, Fail> {
-    let tasks = super::created::resolve(resident, space, &resident.settings().spaces.tasks).await?;
-    let space = resident.session_space(&session.session_id, &tasks).await?;
+    let given = space;
+    let mut tasks = super::created::resolve(resident, given, &resident.settings().spaces.tasks).await?;
+    let mut space = resident.session_space(&session.session_id, &tasks).await?;
     let entry_id = EntryId::new(id);
-    let mut taken = space
-        .held(&entry_id, HELD_WAIT)
-        .await?
+    let mut held = space.held(&entry_id, HELD_WAIT).await?;
+    // A bid task the session won is held in harness-bids (srad/harness-task-bidding.md): found there too.
+    if held.is_none() && given.is_none() {
+        let bids = resident.settings().spaces.bids.clone();
+        let bid_space = resident.session_space(&session.session_id, &bids).await?;
+        if let Some(t) = bid_space.held(&entry_id, HELD_WAIT).await? {
+            (tasks, space, held) = (bids, bid_space, Some(t));
+        }
+    }
+    let mut taken = held
         .ok_or_else(|| Fail::conflict(format!("this session does not hold task {id}: claim it first, or its claim lapsed")))?;
+    let bid_task = tasks == resident.settings().spaces.bids;
     let mut redactions = 0;
     let note = redact(resident, u.note.as_deref(), &mut redactions);
     match u.status.as_str() {
@@ -316,6 +331,15 @@ pub async fn update(resident: &Resident, session: &Snapshot, space: Option<&str>
         }
         status @ ("completed" | "failed") => {
             let publisher = taken.entry().issuer().to_string();
+            // A finished bid task asks for its review in the same step: read what the request needs first.
+            let bid = if bid_task && status == "completed" {
+                let key = text_tag(taken.entry().tags(), TASK_KEY).unwrap_or_default();
+                let round = text_tag(taken.entry().tags(), super::bids::ROUND).and_then(|r| r.parse().ok()).unwrap_or(1);
+                space.get_typed::<Task>(&entry_id).await?.map(|v| (v.value().clone(), key, round))
+            } else {
+                None
+            };
+            let (artifacts, commits, tests_text) = (u.artifacts.clone(), u.commits.clone(), u.tests.clone());
             let result = TaskResult {
                 task: id.to_string(),
                 status: status.to_string(),
@@ -328,10 +352,26 @@ pub async fn update(resident: &Resident, session: &Snapshot, space: Option<&str>
             result.check().map_err(|e| Fail::bad(e.0))?;
             let mut tags = Map::new();
             tags.insert(Cbor::Text(PUBLISHER.into()), Cbor::Text(publisher));
+            if bid_task {
+                // A bid task's result names the task, so a reader shows its title and bids after it is finished.
+                if let Some(key) = text_tag(taken.entry().tags(), TASK_KEY) {
+                    tags.insert(Cbor::Text(TASK_KEY.into()), Cbor::Text(key));
+                }
+                if let Some((task, _, _)) = &bid {
+                    tags.insert(Cbor::Text("task.title".into()), Cbor::Text(task.title.chars().take(200).collect()));
+                }
+            }
             let written = taken.complete_with(&result, lease(RESULT_TTL), tags).await?;
             resident.forget_claim(&session.session_id, id).await;
             resident.shared_something(&session.session_id).await;
-            Ok(json!({"id": id, "status": status, "result": written.as_str(), "redactions": redactions}))
+            let mut out = json!({"id": id, "status": status, "result": written.as_str(), "redactions": redactions});
+            if let Some((task, key, round)) = bid {
+                let review = super::bids::request_review(resident, session, id, &task, &key, round,
+                    result.summary.as_deref(), artifacts, commits, tests_text.as_deref()).await?;
+                out["review"] = review["id"].clone();
+                out["next"] = json!("a bid task's work is confirmed by a reviewer of another harness: the task reads completed, unverified, until the verdict reaches task_inbox");
+            }
+            Ok(out)
         }
         other => Err(Fail::bad(format!("status is progress, completed, or failed, not {other}"))),
     }

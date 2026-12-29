@@ -157,7 +157,8 @@ All integrations share the four skills: `agentspaces-coordinate`, `agentspaces-m
 | `review_request(title, brief, criteria?, artifacts?, commits?, ref?, task?)` | Asks for a review of this session's work, as a `Task` in `harness-reviews` tagged with the requesting harness and session |
 | `review_list(repo?)` | Open review requests, newest first, each saying who asked and whether this session may take it now |
 | `review_claim(id)` | Takes a review request, one reviewer only. During the first minute only a session of another harness may; then any session, the requester included (`selfReview`) |
-| `review_complete(id, verdict, summary, findings?)` | Finishes the review with a `Result` whose `review` is `approve`, `changes`, or `comment`; the requester's `task_inbox` lists it under `reviews` |
+| `review_complete(id, verdict, summary, findings?)` | Finishes the review with a `Result` whose `review` is `approve`, `changes`, or `comment` (on a bid task's review also `reject`, which returns the task to bidding); the requester's `task_inbox` lists it under `reviews` |
+| `task_bid(id, estimate, confidence, approach?, withdraw?)` | Bids once on a biddable task (a `Bid` in `harness-bids`), or withdraws the bid; the best bid gets the task when its window closes |
 | `reserve(path, purpose?, lease?)`, `release(id)` | Says which file, worktree (`worktree:`), or environment (`env:`) this session works on; refused while another session holds it; advisory |
 | `publish_content(path, name?, task?, kind?)` | Shares a file under the session's directory through the content swarm, with the `harness.*` attributes; answers its root |
 | `list_content(task?, kind?, query?, limit?)`, `describe_content(root)` | The group's artifacts, and one artifact's manifest and holders |
