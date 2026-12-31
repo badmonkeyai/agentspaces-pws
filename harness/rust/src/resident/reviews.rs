@@ -200,6 +200,10 @@ review_complete with a verdict: approve, changes, or comment");
 /// `review_complete`: gives the verdict on a review this session took; it reaches the requester's inbox.
 pub async fn complete(resident: &Resident, session: &Snapshot, id: &str, verdict: &str, summary: &str,
                       findings: Vec<String>) -> Result<Value, Fail> {
+    // An owner's order released the review from this session (an `unclaim`): its claim is left to lapse.
+    if let Some(why) = resident.released_from(id, &session.session_id).await {
+        return Err(Fail::conflict(why));
+    }
     let review_space = resident.session_space(&session.session_id, space(resident)).await?;
     let taken = review_space.held(&EntryId::new(id), Duration::from_secs(2)).await?
         .ok_or_else(|| Fail::conflict(format!("this session does not hold review {id}: claim it first, or its claim lapsed")))?;
@@ -213,7 +217,12 @@ pub async fn complete(resident: &Resident, session: &Snapshot, id: &str, verdict
     let request = review_space.get_typed::<Task>(&EntryId::new(id)).await.ok().flatten()
         .map(|v| (v.view().clone(), v.value().clone()));
     let for_task = request.as_ref().and_then(|(_, t)| t.parent.clone());
-    let request_task = if bid && verdict == REJECT { request } else { None };
+    // An owner's order already decided the request's answer (pws-inbox.md §3.8): a reject returns nothing to bidding.
+    let decided = match &for_task {
+        Some(task) => super::outbox::newest(resident, task).await?.is_some_and(|r| r.order.is_some()),
+        None => false,
+    };
+    let request_task = if bid && verdict == REJECT && !decided { request } else { None };
     let publisher = taken.entry().issuer().to_string();
     let mut redactions = 0;
     let result = TaskResult {
@@ -233,7 +242,14 @@ pub async fn complete(resident: &Resident, session: &Snapshot, id: &str, verdict
     }
     let written = taken.complete_with(&result, lease(RESULT_TTL), tags).await?;
     resident.shared_something(&session.session_id).await;
+    super::keep::finished(resident, &session.session_id).await;
     let mut out = json!({"id": id, "verdict": verdict, "result": written.as_str(), "redactions": redactions});
+    // A verdict on a request's work goes into its answer in the outbox (srad/developer-tools/pws-inbox.md §3.5).
+    if let Some(task) = &for_task
+        && let Some(state) = super::outbox::verdict(resident, session, task, verdict, summary).await?
+    {
+        out["answer"] = json!(state);
+    }
     if let Some((view, request)) = request_task {
         out["returnedToBidding"] = match super::bids::return_to_bidding(resident, session, &view, &request, summary).await {
             Some(task) => task["id"].clone(),

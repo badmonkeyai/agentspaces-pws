@@ -102,6 +102,32 @@ class HarnessVectorsTest {
         samples.add(Map.entry("bid_full", new Bid("k-7f3a", 45, 80, "Add the retry in Upload.java with a test. " + UNICODE,
                 "codex", "thr_123")));
         samples.add(Map.entry("bid_min", new Bid("k-7f3a", 1, 0, null, null, "s")));
+        samples.add(Map.entry("metric_full", new Metric("reads.space_search", "harness-codex-3f2a91c0", "2026-12-30",
+                5_000_000_000L, "calls")));
+        samples.add(Map.entry("metric_min", new Metric("m", "s", "2026-01-01", 0, null)));
+        samples.add(Map.entry("response_full", new Response("0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b", "Add retry to the uploader",
+                Response.VERIFIED, "Retries 5xx three times with backoff. " + UNICODE, List.of("bafkreiartifact"),
+                List.of("abc1234"), "harness-codex-3f2a91c0", "codex", "harness-claude-code-6f1c2a9e", "Checked the backoff.",
+                "7c1e4b2a-0d3f-4a6b-8e9c-1f2a3b4c5d6e")));
+        samples.add(Map.entry("response_min", new Response("r", "t", Response.FAILED, null, List.of(), List.of(), "a", null,
+                null, null, null)));
+        samples.add(Map.entry("order_full", new Order("0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b", Order.EXTEND, "owner",
+                "Nobody bid yet. " + UNICODE, 30)));
+        samples.add(Map.entry("order_min", new Order("r", Order.CANCEL, "f", null, 0)));
+        samples.add(Map.entry("order_session", new Order("antigravity-73dbc121", Order.NUDGE, "owner",
+                "Carry on with prefs-peer. " + UNICODE, 0, "antigravity-73dbc121")));
+        samples.add(Map.entry("status_full", new Status("harness-codex-3f2a91c0", "codex", "thr_123",
+                "8d2f4c1a-6b3e-4f70-9a21-3c4d5e6f7a8b", "0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b", 3, Status.BLOCKED,
+                "Adding the retry to Upload.java. " + UNICODE, "Run the uploader tests", List.of("waits on step 2's schema"))));
+        samples.add(Map.entry("status_min", new Status("a", "h", null, null, null, 0, Status.IDLE, null, null, List.of())));
+        samples.add(Map.entry("mission_full", new Mission("PWS SFS Planner", "docs/systems-engineering/srad/developer-tools/pws-sfs-planner.md",
+                "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", 2, Mission.RUNNING,
+                "0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b", "owner", true, 4, "Phases 0 to 2; gate at step 5. " + UNICODE)));
+        samples.add(Map.entry("mission_min", new Mission("t", "s", null, 0, Mission.DRAFTING, null, "o", false, 0, null)));
+        samples.add(Map.entry("deviation_full", new Deviation("8d2f4c1a-6b3e-4f70-9a21-3c4d5e6f7a8b", 3,
+                "0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b", Deviation.NEW_WORK, "The uploader needs a backoff setting. " + UNICODE,
+                "Add step: a backoff property with a test", "harness-codex-3f2a91c0", Deviation.PLANNED, 3, "Accepted by the owner")));
+        samples.add(Map.entry("deviation_min", new Deviation("m", 0, null, Deviation.DEFECT, "n", null, "b", Deviation.OPEN, 0, null)));
         return samples;
     }
 

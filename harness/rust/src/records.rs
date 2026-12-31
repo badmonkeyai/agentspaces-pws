@@ -267,6 +267,364 @@ impl Record for Bid {
     }
 }
 
+/// One count a tool posts to the group's `metrics` space (srad/harness-task-bidding.md §3.5): what it counts, whose
+/// count it is, the day (`YYYY-MM-DD`, UTC), and the count so far that day. A poster writes the newest count and
+/// cancels the one before it, so a reader keeps the newest entry for each name, source and day.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
+#[entry(schema = "aspace:harness/Metric@1")]
+pub struct Metric {
+    pub name: String,
+    pub source: String,
+    pub day: String,
+    pub value: i64,
+    pub unit: Option<String>,
+}
+
+impl Record for Metric {
+    const NAME: &'static str = "Metric";
+
+    fn check(&self) -> std::result::Result<(), RecordError> {
+        required(&self.name, "name")?;
+        required(&self.source, "source")?;
+        required(&self.day, "day")?;
+        let b = self.day.as_bytes();
+        let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+        if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !digits(0..4) || !digits(5..7) || !digits(8..10) {
+            return Err(RecordError(format!("day must be YYYY-MM-DD: {}", self.day)));
+        }
+        short(self.unit.as_deref(), "unit")
+    }
+}
+
+/// The group's answer to one request from its inbox (srad/developer-tools/pws-inbox.md §3.5), in the `outbox` space.
+/// The resident writes it when the request completes or fails, and replaces it when the reviewer's verdict arrives.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
+#[entry(schema = "aspace:harness/Response@1")]
+pub struct Response {
+    pub request: String,
+    pub title: String,
+    pub state: String,
+    pub answer: Option<String>,
+    pub artifacts: Vec<String>,
+    pub commits: Vec<String>,
+    pub by: String,
+    pub harness: Option<String>,
+    pub reviewer: Option<String>,
+    pub verdict: Option<String>,
+    /// The [`Order`] that decided it (an owner's cancel, accept or reject, pws-inbox.md §3.8): such an answer is final.
+    pub order: Option<String>,
+}
+
+impl Response {
+    /// Done, and no reviewer has confirmed it yet.
+    pub const UNVERIFIED: &'static str = "unverified";
+    /// A reviewer of another harness approved it.
+    pub const VERIFIED: &'static str = "verified";
+    /// A reviewer asked for changes.
+    pub const CHANGES: &'static str = "changes";
+    /// A reviewer rejected it; the request went back for another round.
+    pub const REJECTED: &'static str = "rejected";
+    /// The work failed, or the run that took it ended without finishing.
+    pub const FAILED: &'static str = "failed";
+    /// An owner's order cancelled the request before it finished.
+    pub const CANCELLED: &'static str = "cancelled";
+    /// Every state.
+    pub const STATES: [&'static str; 6] =
+        [Self::UNVERIFIED, Self::VERIFIED, Self::CHANGES, Self::REJECTED, Self::FAILED, Self::CANCELLED];
+}
+
+impl Record for Response {
+    const NAME: &'static str = "Response";
+
+    fn check(&self) -> std::result::Result<(), RecordError> {
+        required(&self.request, "request")?;
+        required(&self.title, "title")?;
+        required(&self.state, "state")?;
+        if !Self::STATES.contains(&self.state.as_str()) {
+            return Err(RecordError(format!(
+                "state must be unverified, verified, changes, rejected, failed or cancelled: {}", self.state)));
+        }
+        text(self.answer.as_deref(), "answer")?;
+        list(&self.artifacts, "artifacts")?;
+        list(&self.commits, "commits")?;
+        required(&self.by, "by")?;
+        short(self.harness.as_deref(), "harness")?;
+        short(self.reviewer.as_deref(), "reviewer")?;
+        text(self.verdict.as_deref(), "verdict")?;
+        short(self.order.as_deref(), "order")
+    }
+}
+
+/// An owner's action on one request in the group's `inbox` (srad/developer-tools/pws-inbox.md §3.8). Only an entry's
+/// writer cancels it and the wire has no un-claim, so the PWS, the dev dashboard and the command line write an order
+/// and a resident carries it out: one resident, the holder's once a bid holds the request.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
+#[entry(schema = "aspace:harness/Order@1")]
+pub struct Order {
+    /// The request's entry id in `inbox`.
+    pub request: String,
+    /// One of [`Order::ACTIONS`].
+    pub action: String,
+    /// Who asked, as `request.from` names a requester.
+    pub from: String,
+    pub reason: Option<String>,
+    /// For `extend` and `reopen`: the new bidding window in minutes (1 to 60); 0 for the default.
+    pub minutes: i32,
+    /// For the session actions (srad/developer-tools/pws-sfs-planner.md §3.11): the session the resident hosting it
+    /// acts for. `request` then names what the order acts on: the session itself for `nudge` and `stop`, the offered
+    /// item for `offer`, the reservation for `unlock`, the claimed task or review for `unclaim`.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+impl Order {
+    pub const CANCEL: &'static str = "cancel";
+    pub const EXTEND: &'static str = "extend";
+    pub const RELEASE: &'static str = "release";
+    pub const REOPEN: &'static str = "reopen";
+    pub const ACCEPT: &'static str = "accept";
+    pub const REJECT: &'static str = "reject";
+    pub const NUDGE: &'static str = "nudge";
+    pub const OFFER: &'static str = "offer";
+    pub const STOP: &'static str = "stop";
+    pub const UNLOCK: &'static str = "unlock";
+    pub const UNCLAIM: &'static str = "unclaim";
+    /// The actions on a request in `inbox`.
+    pub const REQUEST_ACTIONS: [&'static str; 6] =
+        [Self::CANCEL, Self::EXTEND, Self::RELEASE, Self::REOPEN, Self::ACCEPT, Self::REJECT];
+    /// The actions on a session, carried out by the resident hosting it.
+    pub const SESSION_ACTIONS: [&'static str; 5] =
+        [Self::NUDGE, Self::OFFER, Self::STOP, Self::UNLOCK, Self::UNCLAIM];
+    /// Every action.
+    pub const ACTIONS: [&'static str; 11] = [Self::CANCEL, Self::EXTEND, Self::RELEASE, Self::REOPEN, Self::ACCEPT,
+        Self::REJECT, Self::NUDGE, Self::OFFER, Self::STOP, Self::UNLOCK, Self::UNCLAIM];
+
+    /// Whether the resident hosting a session carries this order out, not the request's holder.
+    pub fn for_session(&self) -> bool {
+        Self::SESSION_ACTIONS.contains(&self.action.as_str())
+    }
+    /// The longest window an order sets, in minutes.
+    pub const MAX_MINUTES: i32 = 60;
+}
+
+impl Record for Order {
+    const NAME: &'static str = "Order";
+
+    fn check(&self) -> std::result::Result<(), RecordError> {
+        required(&self.request, "request")?;
+        required(&self.action, "action")?;
+        if !Self::ACTIONS.contains(&self.action.as_str()) {
+            return Err(RecordError(format!("action must be one of {}: {}", Self::ACTIONS.join(", "), self.action)));
+        }
+        short(self.session.as_deref(), "session")?;
+        let named = self.session.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if self.for_session() && !named {
+            return Err(RecordError(format!("a {} order names its session", self.action)));
+        }
+        if !self.for_session() && self.session.is_some() {
+            return Err(RecordError(format!("a {} order acts on a request and names no session", self.action)));
+        }
+        required(&self.from, "from")?;
+        text(self.reason.as_deref(), "reason")?;
+        if !(0..=Self::MAX_MINUTES).contains(&self.minutes) {
+            return Err(RecordError(format!("minutes must be between 0 and {}: {}", Self::MAX_MINUTES, self.minutes)));
+        }
+        Ok(())
+    }
+}
+
+/// One member's position on the group's active mission, in the PWS's `status` space
+/// (srad/developer-tools/pws-sfs-planner.md §3.3): one per member, replaced on each write, under a 15-minute lease.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
+#[entry(schema = "aspace:harness/Status@1")]
+pub struct Status {
+    pub agent: String,
+    /// The harness, or `sfs` for the planner and the SME.
+    pub harness: String,
+    pub session: Option<String>,
+    /// The [`Mission`]'s entry id.
+    pub mission: Option<String>,
+    pub task: Option<String>,
+    /// The plan step the task is, or 0.
+    pub step: i32,
+    /// One of [`Status::STATES`].
+    pub state: String,
+    pub note: Option<String>,
+    pub next: Option<String>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub blockers: Vec<String>,
+}
+
+impl Status {
+    pub const WORKING: &'static str = "working";
+    pub const BLOCKED: &'static str = "blocked";
+    pub const WAITING: &'static str = "waiting";
+    pub const IDLE: &'static str = "idle";
+    pub const DONE: &'static str = "done";
+    /// Every state.
+    pub const STATES: [&'static str; 5] = [Self::WORKING, Self::BLOCKED, Self::WAITING, Self::IDLE, Self::DONE];
+}
+
+impl Record for Status {
+    const NAME: &'static str = "Status";
+
+    fn check(&self) -> std::result::Result<(), RecordError> {
+        required(&self.agent, "agent")?;
+        required(&self.harness, "harness")?;
+        short(self.session.as_deref(), "session")?;
+        short(self.mission.as_deref(), "mission")?;
+        short(self.task.as_deref(), "task")?;
+        if self.step < 0 {
+            return Err(RecordError(format!("step must not be negative: {}", self.step)));
+        }
+        required(&self.state, "state")?;
+        if !Self::STATES.contains(&self.state.as_str()) {
+            return Err(RecordError(format!("state must be working, blocked, waiting, idle or done: {}", self.state)));
+        }
+        short(self.note.as_deref(), "note")?;
+        short(self.next.as_deref(), "next")?;
+        list(&self.blockers, "blockers")
+    }
+}
+
+/// The execution of one SRAD by the group, in the `plans` space (srad/developer-tools/pws-sfs-planner.md §3.1).
+/// The plan's steps are core `PlanStep` entries tagged `plan.mission` with this entry's id.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
+#[entry(schema = "aspace:harness/Mission@1")]
+#[serde(rename_all = "camelCase")]
+pub struct Mission {
+    pub title: String,
+    /// Repository-relative path of the SRAD.
+    pub srad: String,
+    /// SHA-256 of the SRAD's text when the plan was made.
+    pub digest: Option<String>,
+    /// The plan's revision, from 1 (0 while drafting).
+    pub revision: i32,
+    /// One of [`Mission::STATES`].
+    pub state: String,
+    pub request: Option<String>,
+    pub owner: String,
+    pub keep_going: bool,
+    /// The most steps open at once, 1 to [`Mission::MAX_WIDTH`]; 0 for [`Mission::DEFAULT_WIDTH`].
+    pub width: i32,
+    pub summary: Option<String>,
+}
+
+impl Mission {
+    pub const DRAFTING: &'static str = "drafting";
+    pub const PROPOSED: &'static str = "proposed";
+    pub const APPROVED: &'static str = "approved";
+    pub const RUNNING: &'static str = "running";
+    pub const PAUSED: &'static str = "paused";
+    pub const DONE: &'static str = "done";
+    pub const STOPPED: &'static str = "stopped";
+    pub const FAILED: &'static str = "failed";
+    /// Every state, in the order a mission moves through them.
+    pub const STATES: [&'static str; 8] = [Self::DRAFTING, Self::PROPOSED, Self::APPROVED, Self::RUNNING, Self::PAUSED,
+        Self::DONE, Self::STOPPED, Self::FAILED];
+    pub const DEFAULT_WIDTH: i32 = 4;
+    pub const MAX_WIDTH: i32 = 16;
+
+    /// The steps open at once, with the default applied.
+    pub fn effective_width(&self) -> i32 {
+        if self.width == 0 { Self::DEFAULT_WIDTH } else { self.width }
+    }
+}
+
+impl Record for Mission {
+    const NAME: &'static str = "Mission";
+
+    fn check(&self) -> std::result::Result<(), RecordError> {
+        required(&self.title, "title")?;
+        required(&self.srad, "srad")?;
+        short(self.digest.as_deref(), "digest")?;
+        if self.revision < 0 {
+            return Err(RecordError(format!("revision must not be negative: {}", self.revision)));
+        }
+        required(&self.state, "state")?;
+        if !Self::STATES.contains(&self.state.as_str()) {
+            return Err(RecordError(format!("state must be one of {:?}: {}", Self::STATES, self.state)));
+        }
+        short(self.request.as_deref(), "request")?;
+        required(&self.owner, "owner")?;
+        if !(0..=Self::MAX_WIDTH).contains(&self.width) {
+            return Err(RecordError(format!("width must be between 0 and {}: {}", Self::MAX_WIDTH, self.width)));
+        }
+        text(self.summary.as_deref(), "summary")
+    }
+}
+
+/// Something a mission step's work found that the plan did not expect, in the `plans` space
+/// (srad/developer-tools/pws-sfs-planner.md §3.9).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
+#[entry(schema = "aspace:harness/Deviation@1")]
+pub struct Deviation {
+    /// The [`Mission`]'s entry id.
+    pub mission: String,
+    /// The step it was found on, or 0 for the mission as a whole.
+    pub step: i32,
+    pub task: Option<String>,
+    /// One of [`Deviation::KINDS`].
+    pub kind: String,
+    pub note: String,
+    pub proposal: Option<String>,
+    pub by: String,
+    /// One of [`Deviation::STATES`].
+    pub state: String,
+    /// The revision that answers it once planned, else 0.
+    pub revision: i32,
+    pub reason: Option<String>,
+}
+
+impl Deviation {
+    pub const NEW_WORK: &'static str = "new-work";
+    pub const BLOCKER: &'static str = "blocker";
+    pub const DESIGN_CHANGE: &'static str = "design-change";
+    pub const DEFECT: &'static str = "defect";
+    pub const SCOPE_CUT: &'static str = "scope-cut";
+    /// Every kind.
+    pub const KINDS: [&'static str; 5] = [Self::NEW_WORK, Self::BLOCKER, Self::DESIGN_CHANGE, Self::DEFECT, Self::SCOPE_CUT];
+    pub const OPEN: &'static str = "open";
+    pub const NOTED: &'static str = "noted";
+    pub const PLANNED: &'static str = "planned";
+    pub const DECLINED: &'static str = "declined";
+    /// Every state.
+    pub const STATES: [&'static str; 4] = [Self::OPEN, Self::NOTED, Self::PLANNED, Self::DECLINED];
+}
+
+impl Record for Deviation {
+    const NAME: &'static str = "Deviation";
+
+    fn check(&self) -> std::result::Result<(), RecordError> {
+        required(&self.mission, "mission")?;
+        if self.step < 0 {
+            return Err(RecordError(format!("step must not be negative: {}", self.step)));
+        }
+        short(self.task.as_deref(), "task")?;
+        required(&self.kind, "kind")?;
+        if !Self::KINDS.contains(&self.kind.as_str()) {
+            return Err(RecordError(format!("kind must be one of {:?}: {}", Self::KINDS, self.kind)));
+        }
+        if self.note.trim().is_empty() {
+            return Err(RecordError("note must not be blank".into()));
+        }
+        text(Some(&self.note), "note")?;
+        text(self.proposal.as_deref(), "proposal")?;
+        required(&self.by, "by")?;
+        required(&self.state, "state")?;
+        if !Self::STATES.contains(&self.state.as_str()) {
+            return Err(RecordError(format!("state must be one of {:?}: {}", Self::STATES, self.state)));
+        }
+        if self.revision < 0 {
+            return Err(RecordError(format!("revision must not be negative: {}", self.revision)));
+        }
+        if self.state == Self::PLANNED && self.revision == 0 {
+            return Err(RecordError("a planned deviation names its revision".into()));
+        }
+        text(self.reason.as_deref(), "reason")
+    }
+}
+
 /// A claim on a worktree, a file, or an environment (`worktree:`, `file:`, `env:`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Entry)]
 #[entry(schema = "aspace:harness/Reservation@1")]
@@ -504,8 +862,9 @@ impl Record for Data {
 }
 
 /// The schema names of the harness records, in the order D4 lists them, then Activity (D12), SpaceInfo (D13) and
-/// Data (D14).
-pub const SCHEMAS: [&str; 11] = [
+/// Data (D14), then Bid and Metric (srad/harness-task-bidding.md), and Response and Order (srad/developer-tools/pws-inbox.md),
+/// then Status, Mission and Deviation (srad/developer-tools/pws-sfs-planner.md).
+pub const SCHEMAS: [&str; 17] = [
     schema!("Note"),
     schema!("Task"),
     schema!("Progress"),
@@ -517,6 +876,12 @@ pub const SCHEMAS: [&str; 11] = [
     schema!("SpaceInfo"),
     schema!("Data"),
     schema!("Bid"),
+    schema!("Metric"),
+    schema!("Response"),
+    schema!("Order"),
+    schema!("Status"),
+    schema!("Mission"),
+    schema!("Deviation"),
 ];
 
 /// A registry of every harness record, for a reader of many.
@@ -534,6 +899,12 @@ pub fn registry() -> agentspaces::entry::Registry {
         .and_then(|r| r.register::<SpaceInfo>())
         .and_then(|r| r.register::<Data>())
         .and_then(|r| r.register::<Bid>())
+        .and_then(|r| r.register::<Metric>())
+        .and_then(|r| r.register::<Response>())
+        .and_then(|r| r.register::<Order>())
+        .and_then(|r| r.register::<Status>())
+        .and_then(|r| r.register::<Mission>())
+        .and_then(|r| r.register::<Deviation>())
         .expect("the harness schema names are distinct");
     registry
 }

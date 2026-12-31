@@ -140,7 +140,7 @@ main h3 { font: 500 11px/1.3 var(--mono); letter-spacing: 0.12em; text-transform
   letter-spacing: 0.08em; text-transform: uppercase; border: 1px solid var(--ink); background: var(--lav2); color: var(--ink); white-space: nowrap; }
 .pill.open { background: var(--mint-soft); }
 .pill.invite, .st-claimed, .st-progress, .st-awarded, .st-completedunverified { background: var(--postit); }
-.pill.bad, .st-failed, .st-changes, .st-changesasked, .st-rejected { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+.pill.bad, .st-failed, .st-cancelled, .st-changes, .st-changesasked, .st-rejected { background: var(--red-soft); color: var(--red); border-color: var(--red); }
 .st-open, .st-bidding, .st-awarding { background: var(--lav2); }
 .st-completed, .st-approve, .st-verified { background: var(--mint-soft); color: var(--green); border-color: var(--green); }
 .st-comment { background: var(--white); }
@@ -254,3 +254,20 @@ td.state { width: 1%; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* The Inbox page (srad/developer-tools/pws-inbox.md): the request form and one card per request. */
+.request-form { display: grid; gap: 0.6rem; max-width: 52rem; margin-bottom: 1.5rem; }
+.request-form label { display: grid; gap: 0.25rem; }
+.request-form input, .request-form textarea, .request-form select { width: 100%; box-sizing: border-box; }
+.request-form .row { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 0.6rem; }
+.box.request { margin-bottom: 0.8rem; }
+.answer { margin-top: 0.5rem; }
+.answer-text { white-space: pre-wrap; max-height: 20rem; overflow: auto; }
+.request-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
+
+/* The command center's states (srad/developer-tools/pws-sfs-planner.md §3.11.1). */
+.cc-moving, .cc-working, .cc-ok { background: var(--mint-soft); }
+.cc-quiet, .cc-idle-with-work, .cc-between-tasks { background: var(--postit); }
+.cc-stale, .cc-stuck, .cc-gone { background: var(--red-soft); color: var(--red); border-color: var(--red); }
+.stat.warn b { color: var(--red); }
+.cc-wip > li { margin-bottom: 8px; }

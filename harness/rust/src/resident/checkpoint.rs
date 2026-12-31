@@ -68,7 +68,7 @@ artifacts, commits, tests) so the group knows where they stand.", claimed.join("
     format!("AgentSpaces: you changed {} file(s) this session ({}{}) and left nothing for the other agents in your \
 group. Before stopping, put one short note with space_put: what changed, why, and what is left (tag it decision or \
 howto if it will last; set path when it is about one file). If nothing here is worth keeping for others, say so in one \
-line instead.{tasks} Then stop. If the agentspaces tools are not available in this session, put the note with the \
+line instead.{tasks} If the agentspaces tools are not available in this session, put the note with the \
 command instead: agentspaces note put --session {session_id} --title \"...\" --text \"...\" --tags decision",
         work.edits_since_shared, shown.join(", "), if work.touched.len() > shown.len() { ", ..." } else { "" },
         tasks = tasks)

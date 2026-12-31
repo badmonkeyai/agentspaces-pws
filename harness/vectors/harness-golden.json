@@ -309,6 +309,207 @@
       "harness" : null,
       "session" : "s"
     }
+  }, {
+    "name" : "metric_full",
+    "record" : "Metric",
+    "schema" : "aspace:harness/Metric@1",
+    "cbor" : "bf646e616d657272656164732e73706163655f73656172636866736f75726365766861726e6573732d636f6465782d3366326139316330636461796a323032362d31322d33306576616c75651b000000012a05f20064756e69746563616c6c73ff",
+    "value" : {
+      "name" : "reads.space_search",
+      "source" : "harness-codex-3f2a91c0",
+      "day" : "2026-12-30",
+      "value" : 5000000000,
+      "unit" : "calls"
+    }
+  }, {
+    "name" : "metric_min",
+    "record" : "Metric",
+    "schema" : "aspace:harness/Metric@1",
+    "cbor" : "bf646e616d65616d66736f757263656173636461796a323032362d30312d30316576616c75650064756e6974f6ff",
+    "value" : {
+      "name" : "m",
+      "source" : "s",
+      "day" : "2026-01-01",
+      "value" : 0,
+      "unit" : null
+    }
+  }, {
+    "name" : "response_full",
+    "record" : "Response",
+    "schema" : "aspace:harness/Response@1",
+    "cbor" : "bf6772657175657374782430663363396132652d316237642d346535352d396131302d326333643465356636613762657469746c65781941646420726574727920746f207468652075706c6f6164657265737461746568766572696669656466616e73776572783b52657472696573203578782074687265652074696d65732077697468206261636b6f66662e20636166c3a920e2869220e697a5e69cac20f09f9a8069617274696661637473816f6261666b726569617274696661637467636f6d6d697473816761626331323334626279766861726e6573732d636f6465782d3366326139316330676861726e65737365636f646578687265766965776572781c6861726e6573732d636c617564652d636f64652d3666316332613965677665726469637474436865636b656420746865206261636b6f66662e656f72646572782437633165346232612d306433662d346136622d386539632d316632613362346335643665ff",
+    "value" : {
+      "request" : "0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b",
+      "title" : "Add retry to the uploader",
+      "state" : "verified",
+      "answer" : "Retries 5xx three times with backoff. café → 日本 🚀",
+      "artifacts" : [ "bafkreiartifact" ],
+      "commits" : [ "abc1234" ],
+      "by" : "harness-codex-3f2a91c0",
+      "harness" : "codex",
+      "reviewer" : "harness-claude-code-6f1c2a9e",
+      "verdict" : "Checked the backoff.",
+      "order" : "7c1e4b2a-0d3f-4a6b-8e9c-1f2a3b4c5d6e"
+    }
+  }, {
+    "name" : "response_min",
+    "record" : "Response",
+    "schema" : "aspace:harness/Response@1",
+    "cbor" : "bf67726571756573746172657469746c656174657374617465666661696c656466616e73776572f6696172746966616374738067636f6d6d697473806262796161676861726e657373f6687265766965776572f66776657264696374f6656f72646572f6ff",
+    "value" : {
+      "request" : "r",
+      "title" : "t",
+      "state" : "failed",
+      "answer" : null,
+      "artifacts" : [ ],
+      "commits" : [ ],
+      "by" : "a",
+      "harness" : null,
+      "reviewer" : null,
+      "verdict" : null,
+      "order" : null
+    }
+  }, {
+    "name" : "order_full",
+    "record" : "Order",
+    "schema" : "aspace:harness/Order@1",
+    "cbor" : "bf6772657175657374782430663363396132652d316237642d346535352d396131302d32633364346535663661376266616374696f6e66657874656e646466726f6d656f776e657266726561736f6e78254e6f626f647920626964207965742e20636166c3a920e2869220e697a5e69cac20f09f9a80676d696e75746573181e6773657373696f6ef6ff",
+    "value" : {
+      "request" : "0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b",
+      "action" : "extend",
+      "from" : "owner",
+      "reason" : "Nobody bid yet. café → 日本 🚀",
+      "minutes" : 30,
+      "session" : null
+    }
+  }, {
+    "name" : "order_min",
+    "record" : "Order",
+    "schema" : "aspace:harness/Order@1",
+    "cbor" : "bf6772657175657374617266616374696f6e6663616e63656c6466726f6d616666726561736f6ef6676d696e75746573006773657373696f6ef6ff",
+    "value" : {
+      "request" : "r",
+      "action" : "cancel",
+      "from" : "f",
+      "reason" : null,
+      "minutes" : 0,
+      "session" : null
+    }
+  }, {
+    "name" : "order_session",
+    "record" : "Order",
+    "schema" : "aspace:harness/Order@1",
+    "cbor" : "bf677265717565737474616e7469677261766974792d373364626331323166616374696f6e656e756467656466726f6d656f776e657266726561736f6e782f4361727279206f6e20776974682070726566732d706565722e20636166c3a920e2869220e697a5e69cac20f09f9a80676d696e75746573006773657373696f6e74616e7469677261766974792d3733646263313231ff",
+    "value" : {
+      "request" : "antigravity-73dbc121",
+      "action" : "nudge",
+      "from" : "owner",
+      "reason" : "Carry on with prefs-peer. café → 日本 🚀",
+      "minutes" : 0,
+      "session" : "antigravity-73dbc121"
+    }
+  }, {
+    "name" : "status_full",
+    "record" : "Status",
+    "schema" : "aspace:harness/Status@1",
+    "cbor" : "bf656167656e74766861726e6573732d636f6465782d3366326139316330676861726e65737365636f6465786773657373696f6e677468725f313233676d697373696f6e782438643266346331612d366233652d346637302d396132312d336334643565366637613862647461736b782430663363396132652d316237642d346535352d396131302d32633364346535663661376264737465700365737461746567626c6f636b6564646e6f74657836416464696e672074686520726574727920746f2055706c6f61642e6a6176612e20636166c3a920e2869220e697a5e69cac20f09f9a80646e6578747652756e207468652075706c6f6164657220746573747368626c6f636b6572738178187761697473206f6e20737465702032277320736368656d61ff",
+    "value" : {
+      "agent" : "harness-codex-3f2a91c0",
+      "harness" : "codex",
+      "session" : "thr_123",
+      "mission" : "8d2f4c1a-6b3e-4f70-9a21-3c4d5e6f7a8b",
+      "task" : "0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b",
+      "step" : 3,
+      "state" : "blocked",
+      "note" : "Adding the retry to Upload.java. café → 日本 🚀",
+      "next" : "Run the uploader tests",
+      "blockers" : [ "waits on step 2's schema" ]
+    }
+  }, {
+    "name" : "status_min",
+    "record" : "Status",
+    "schema" : "aspace:harness/Status@1",
+    "cbor" : "bf656167656e746161676861726e65737361686773657373696f6ef6676d697373696f6ef6647461736bf66473746570006573746174656469646c65646e6f7465f6646e657874f668626c6f636b65727380ff",
+    "value" : {
+      "agent" : "a",
+      "harness" : "h",
+      "session" : null,
+      "mission" : null,
+      "task" : null,
+      "step" : 0,
+      "state" : "idle",
+      "note" : null,
+      "next" : null,
+      "blockers" : [ ]
+    }
+  }, {
+    "name" : "mission_full",
+    "record" : "Mission",
+    "schema" : "aspace:harness/Mission@1",
+    "cbor" : "bf657469746c656f5057532053465320506c616e6e657264737261647840646f63732f73797374656d732d656e67696e656572696e672f737261642f646576656c6f7065722d746f6f6c732f7077732d7366732d706c616e6e65722e6d6466646967657374784039663836643038313838346337643635396132666561613063353561643031356133626634663162326230623832326364313564366331356230663030613038687265766973696f6e026573746174656772756e6e696e676772657175657374782430663363396132652d316237642d346535352d396131302d326333643465356636613762656f776e6572656f776e6572696b656570476f696e67f5657769647468046773756d6d6172797834506861736573203020746f20323b2067617465206174207374657020352e20636166c3a920e2869220e697a5e69cac20f09f9a80ff",
+    "value" : {
+      "title" : "PWS SFS Planner",
+      "srad" : "docs/systems-engineering/srad/developer-tools/pws-sfs-planner.md",
+      "digest" : "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "revision" : 2,
+      "state" : "running",
+      "request" : "0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b",
+      "owner" : "owner",
+      "keepGoing" : true,
+      "width" : 4,
+      "summary" : "Phases 0 to 2; gate at step 5. café → 日本 🚀"
+    }
+  }, {
+    "name" : "mission_min",
+    "record" : "Mission",
+    "schema" : "aspace:harness/Mission@1",
+    "cbor" : "bf657469746c6561746473726164617366646967657374f6687265766973696f6e00657374617465686472616674696e676772657175657374f6656f776e6572616f696b656570476f696e67f4657769647468006773756d6d617279f6ff",
+    "value" : {
+      "title" : "t",
+      "srad" : "s",
+      "digest" : null,
+      "revision" : 0,
+      "state" : "drafting",
+      "request" : null,
+      "owner" : "o",
+      "keepGoing" : false,
+      "width" : 0,
+      "summary" : null
+    }
+  }, {
+    "name" : "deviation_full",
+    "record" : "Deviation",
+    "schema" : "aspace:harness/Deviation@1",
+    "cbor" : "bf676d697373696f6e782438643266346331612d366233652d346637302d396132312d336334643565366637613862647374657003647461736b782430663363396132652d316237642d346535352d396131302d326333643465356636613762646b696e64686e65772d776f726b646e6f7465783b5468652075706c6f61646572206e656564732061206261636b6f66662073657474696e672e20636166c3a920e2869220e697a5e69cac20f09f9a806870726f706f73616c782841646420737465703a2061206261636b6f66662070726f7065727479207769746820612074657374626279766861726e6573732d636f6465782d336632613931633065737461746567706c616e6e6564687265766973696f6e0366726561736f6e75416363657074656420627920746865206f776e6572ff",
+    "value" : {
+      "mission" : "8d2f4c1a-6b3e-4f70-9a21-3c4d5e6f7a8b",
+      "step" : 3,
+      "task" : "0f3c9a2e-1b7d-4e55-9a10-2c3d4e5f6a7b",
+      "kind" : "new-work",
+      "note" : "The uploader needs a backoff setting. café → 日本 🚀",
+      "proposal" : "Add step: a backoff property with a test",
+      "by" : "harness-codex-3f2a91c0",
+      "state" : "planned",
+      "revision" : 3,
+      "reason" : "Accepted by the owner"
+    }
+  }, {
+    "name" : "deviation_min",
+    "record" : "Deviation",
+    "schema" : "aspace:harness/Deviation@1",
+    "cbor" : "bf676d697373696f6e616d647374657000647461736bf6646b696e6466646566656374646e6f7465616e6870726f706f73616cf66262796162657374617465646f70656e687265766973696f6e0066726561736f6ef6ff",
+    "value" : {
+      "mission" : "m",
+      "step" : 0,
+      "task" : null,
+      "kind" : "defect",
+      "note" : "n",
+      "proposal" : null,
+      "by" : "b",
+      "state" : "open",
+      "revision" : 0,
+      "reason" : null
+    }
   } ],
   "manifest" : {
     "name" : "manifest_harness_attrs",

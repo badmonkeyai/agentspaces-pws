@@ -137,11 +137,19 @@ async fn mcp(resident: &Resident, method: &Method, headers: &HeaderMap, body: &[
         harness: header("x-agentspaces-harness"),
         project: header("x-agentspaces-project"),
         client: header("x-agentspaces-client"),
+        session: header("x-agentspaces-session").filter(|s| s.len() <= 256),
+        ..Default::default()
     };
-    match super::mcp::handle(resident, &caller, &message).await {
+    let mut response = match super::mcp::handle(resident, &caller, &message).await {
         Some(answer) => json_response(200, &answer),
         None => StatusCode::ACCEPTED.into_response(),
+    };
+    // The session this call spoke for, which the bridge names on its later calls, so a restarted resident
+    // registers it at once (PSP-HD-04).
+    if let Some(session) = caller.kept().and_then(|s| HeaderValue::from_str(&s).ok()) {
+        response.headers_mut().insert("x-agentspaces-session", session);
     }
+    response
 }
 
 /// The query's parameters: the first value of each, empty values left out (Java `query`).
@@ -153,6 +161,60 @@ fn query(uri: &Uri) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// The group's inbox and outbox (srad/developer-tools/pws-inbox.md): `GET /inbox` lists the open requests and the
+/// latest answers; `POST /inbox` issues a request (`agentspaces ask`) as the command line's session in `project`.
+async fn inbox(resident: &Resident, method: &Method, parts: &[String], query: &HashMap<String, String>, body: &[u8])
+               -> Result<(u16, Value), Fail> {
+    let project = |b: Option<&Value>| b.and_then(|b| b.get("project")).and_then(Value::as_str).map(str::to_string)
+        .or_else(|| query.get("project").cloned());
+    // An owner's action on a request (srad/developer-tools/pws-inbox.md §3.8): POST /inbox/{id}/{action}.
+    if parts.len() == 3 {
+        expect(method, Method::POST, parts, 3)?;
+        let b = body_object(body)?;
+        let session = resident.attribute(None, Some("cli"), project(Some(&b)).as_deref(), None).await?;
+        let minutes = match b.get("minutes") {
+            None | Some(Value::Null) => 0,
+            Some(m) => m.as_i64().and_then(|m| i32::try_from(m).ok()).ok_or_else(|| Fail::bad("minutes must be a number"))?,
+        };
+        let ask = super::orders::Ask {
+            action: parts[2].clone(),
+            from: text(&b, "from")?.unwrap_or_else(|| "the command line".into()),
+            reason: text(&b, "reason")?,
+            minutes,
+        };
+        return Ok((202, super::orders::issue(resident, &session, &parts[1], ask).await?));
+    }
+    if *method == Method::GET {
+        expect(method, Method::GET, parts, 1)?;
+        let session = resident.attribute(None, Some("cli"), project(None).as_deref(), None).await?;
+        let requests = super::bids::list(resident, &session, None).await;
+        let responses = super::outbox::read(resident, None, limit(query.get("limit"), 20)?.clamp(1, 100) as usize).await?;
+        return Ok((200, json!({"requests": requests, "responses": responses["responses"]})));
+    }
+    expect(method, Method::POST, parts, 1)?;
+    let b = body_object(body)?;
+    let session = resident.attribute(None, Some("cli"), project(Some(&b)).as_deref(), None).await?;
+    let title = text(&b, "title")?.ok_or_else(|| Fail::bad("title is required"))?;
+    let window = super::support::parse_duration(text(&b, "window")?.as_deref()).map_err(Fail::bad)?
+        .unwrap_or(super::bids::DEFAULT_WINDOW);
+    if window < super::bids::MIN_WINDOW || window > super::bids::MAX_WINDOW {
+        return Err(Fail::bad("window must be between 1m and 60m"));
+    }
+    let request = super::bids::Request::of(&session, text(&b, "kind")?, text(&b, "from")?)?;
+    let p = super::coord::Publish {
+        brief: Some(text(&b, "brief")?.unwrap_or_else(|| title.clone())),
+        title,
+        requires: Vec::new(),
+        acceptance: text(&b, "acceptance")?,
+        inputs: list(&b, "inputs")?,
+        reference: text(&b, "ref")?,
+        parent: None,
+        ttl: None,
+        space: None,
+    };
+    Ok((200, super::bids::publish(resident, &session, p, window, 1, request).await?))
 }
 
 fn body_object(body: &[u8]) -> Result<Value, Fail> {
@@ -234,6 +296,11 @@ async fn route(resident: &Resident, method: &Method, uri: &Uri, body: &[u8]) -> 
             let days = limit(query.get("days"), 1)?;
             Ok((200, super::usage::report(resident, days).await))
         }
+        "inbox" => inbox(resident, method, &parts, &query, body).await,
+        "workers" => {
+            expect(method, Method::GET, &parts, 1)?;
+            Ok((200, super::workers::status(resident).await))
+        }
         _ => Err(Fail::not_found("no such route")),
     }
 }
@@ -261,15 +328,13 @@ async fn sessions(resident: &Resident, method: &Method, parts: &[String], body: 
         let work = resident.note_work(&id, None, &[]).await;
         let checkpoint = super::checkpoint::write(resident, &session, &work).await?;
         let mut out = json!({"checkpoint":checkpoint.map(|id| id.as_str().to_string())});
-        if parts[2] == "stop" && body["allowReminder"].as_bool() == Some(true) {
-            let reason = match resident.stop_gate(&id).await {
-                Some(reason) => Some(reason),
-                None => match super::reviews::stop_reason(resident, &session).await {
-                    Some(reason) => Some(reason),
-                    None => resident.claim_report_gate(&id).await,
-                },
-            };
-            if let Some(reason) = reason { out["stopGate"] = json!(reason); }
+        if parts[2] == "stop" {
+            super::status::write(resident, &id, super::status::Moment::Stop).await;
+            if body["allowReminder"].as_bool() == Some(true)
+                && let Some(reason) = stop_gates(resident, &session, false).await
+            {
+                out["stopGate"] = json!(reason);
+            }
         }
         return Ok((200, out));
     }
@@ -296,6 +361,24 @@ async fn sessions(resident: &Resident, method: &Method, parts: &[String], body: 
         return Err(Fail::not_found(format!("no such session: {id}")));
     }
     Ok((204, Value::Null))
+}
+
+/// The `Stop` gates, in order: share a note, the review asked for changes, report on a claim, then keep going
+/// (srad/developer-tools/pws-sfs-planner.md §3.5.2). A client already continuing because a gate held it back
+/// (`stop_active`) meets only keep going, which holds it again only after a finished task or the owner's nudge.
+async fn stop_gates(resident: &Resident, session: &super::Snapshot, stop_active: bool) -> Option<String> {
+    if !stop_active {
+        if let Some(reason) = resident.stop_gate(&session.session_id).await {
+            return Some(reason);
+        }
+        if let Some(reason) = super::reviews::stop_reason(resident, session).await {
+            return Some(reason);
+        }
+        if let Some(reason) = resident.claim_report_gate(&session.session_id).await {
+            return Some(reason);
+        }
+    }
+    super::keep::gate(resident, session, stop_active).await
 }
 
 async fn register(resident: &Resident, body: &[u8]) -> Result<(u16, Value), Fail> {
@@ -409,6 +492,8 @@ async fn activity(resident: &Resident, session_id: &str, body: &[u8]) -> Result<
     // not live sharing is on: what the hooks write is not what the model chooses to share.
     let mut digest = outcome.digest.unwrap_or_default();
     if let Some(prompt) = prompt {
+        super::keep::prompted(resident, &session.session_id).await;
+        super::status::write(resident, &session.session_id, super::status::Moment::Prompt).await;
         if !digest.is_empty() {
             digest.push('\n');
         }
@@ -449,17 +534,9 @@ sees who works on what. Reserve the files or worktree you will change (reserve),
         if let Err(e) = super::checkpoint::write(resident, &session, &work).await {
             tracing::debug!(error = %e.message, "checkpoint not written");
         }
-        if !stop_active {
-            let reason = match resident.stop_gate(&session.session_id).await {
-                Some(reason) => Some(reason),
-                None => match super::reviews::stop_reason(resident, &session).await {
-                    Some(reason) => Some(reason),
-                    None => resident.claim_report_gate(&session.session_id).await,
-                },
-            };
-            if let Some(reason) = reason {
-                answer["stopGate"] = json!(reason);
-            }
+        super::status::write(resident, &session.session_id, super::status::Moment::Stop).await;
+        if let Some(reason) = stop_gates(resident, &session, stop_active).await {
+            answer["stopGate"] = json!(reason);
         }
     }
     Ok((200, answer))

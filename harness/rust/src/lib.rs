@@ -26,6 +26,9 @@
 //! | [`mcp_bridge`] | `agentspaces mcp`, newline-delimited JSON-RPC bridged to the daemon's MCP server |
 //! | [`cli`] | the commands, their usage, and their exit codes |
 
+// The MCP tool list is one json! literal; with 30-odd tools it passes the default macro recursion limit of 128.
+#![recursion_limit = "256"]
+
 pub mod antigravity;
 pub mod grok;
 pub mod native_setup;

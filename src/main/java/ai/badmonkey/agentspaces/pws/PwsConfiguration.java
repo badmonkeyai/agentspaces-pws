@@ -84,6 +84,12 @@ class PwsConfiguration {
         return new PwsSchemas();
     }
 
+    /** The SFS Planner child (pws-sfs-planner.md §6.10); idle when the jar is absent or pws.sfs.enabled=false. */
+    @Bean
+    SfsChild sfsChild(PwsProperties properties, AgentSpaces fleet, PwsHttp http, PwsLog log) {
+        return new SfsChild(properties, fleet, http, log);
+    }
+
     @Bean
     FoundingStore foundingStore(PwsProperties properties) {
         return new FoundingStore(properties.resolvedDirectory().groups());

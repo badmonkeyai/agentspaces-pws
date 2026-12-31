@@ -21,10 +21,13 @@ import ai.badmonkey.agentspaces.api.space.Template;
 import ai.badmonkey.agentspaces.harness.records.Activity;
 import ai.badmonkey.agentspaces.harness.records.Bid;
 import ai.badmonkey.agentspaces.harness.records.Checkpoint;
+import ai.badmonkey.agentspaces.harness.records.Metric;
 import ai.badmonkey.agentspaces.harness.records.Note;
+import ai.badmonkey.agentspaces.harness.records.Order;
 import ai.badmonkey.agentspaces.harness.records.Presence;
 import ai.badmonkey.agentspaces.harness.records.Progress;
 import ai.badmonkey.agentspaces.harness.records.Reservation;
+import ai.badmonkey.agentspaces.harness.records.Response;
 import ai.badmonkey.agentspaces.harness.records.Result;
 import ai.badmonkey.agentspaces.harness.records.SpaceInfo;
 import ai.badmonkey.agentspaces.harness.records.Task;
@@ -53,8 +56,15 @@ final class ActivityView {
 
     static final String TASKS = "harness-tasks";
     static final String REVIEWS = "harness-reviews";
-    /** Biddable tasks and their bids (srad/harness-task-bidding.md). */
-    static final String BIDS = "harness-bids";
+    /**
+     * The group's inbox: requests to the group, which the harnesses bid on, and their bids
+     * (srad/developer-tools/pws-inbox.md; {@code harness-bids} before 2026-12-30).
+     */
+    static final String INBOX = "inbox";
+    /** One answer per request, which the residents write at completion and at the verdict. */
+    static final String OUTBOX = "outbox";
+    /** The counts every tool posts as {@link Metric} records (srad/harness-task-bidding.md §3.5). */
+    static final String METRICS = "metrics";
     static final String RESERVATIONS = "harness-reservations";
     static final String CHECKPOINTS = "harness-checkpoints";
     static final String TEAM = "team-";
@@ -64,6 +74,8 @@ final class ActivityView {
     static final int NOTES_SHOWN = 12;
     static final int LIVE_SHOWN = 25;
     private static final int SCAN = 5_000;
+    /** The most metrics one read of the metrics space takes in: a month of every agent's counts. */
+    private static final int METRICS_SCAN = 50_000;
     /** The fields a value's one-line summary is taken from, in order: the harness's records and most others carry one. */
     private static final List<String> SUMMARY_FIELDS = List.of("title", "name", "summary", "resource", "text", "status",
             "kind", "key");
@@ -74,6 +86,11 @@ final class ActivityView {
     }
 
     static ObjectNode of(AgentSpaces.GroupContext context) {
+        return of(context, TASKS_SHOWN, LIVE_SHOWN);
+    }
+
+    /** The view with up to {@code shown} tasks and requests and {@code liveShown} activity rows (the command center reads all). */
+    static ObjectNode of(AgentSpaces.GroupContext context, int shown, int liveShown) {
         long now = System.currentTimeMillis();
         ObjectNode out = JSON.createObjectNode();
         out.put("at", Instant.ofEpochMilli(now).toString());
@@ -96,12 +113,13 @@ final class ActivityView {
         sorted.sort(Comparator.comparing((JsonNode t) -> rank(t.path("status").asText()))
                 .thenComparing(t -> t.path("at").asText(), Comparator.reverseOrder()));
         tasks.removeAll();
-        sorted.stream().limit(TASKS_SHOWN).forEach(tasks::add);
+        sorted.stream().limit(shown).forEach(tasks::add);
         out.set("reviews", context.spaceNames().contains(REVIEWS) ? tasks(context, REVIEWS, now) : JSON.createArrayNode());
-        out.set("bids", context.spaceNames().contains(BIDS) ? bids(context, now) : JSON.createArrayNode());
+        out.set("bids", requests(context, now, shown));
+        out.set("metrics", context.spaceNames().contains(METRICS) ? metrics(context, now) : JSON.createArrayNode());
         out.set("reservations", reservations(context));
         out.set("notes", notes(context));
-        out.set("live", live(context));
+        out.set("live", live(context, liveShown));
         ObjectNode counts = out.putObject("counts");
         counts.put("sessions", out.path("sessions").size());
         counts.put("openTasks", count(tasks, "open"));
@@ -232,6 +250,7 @@ final class ActivityView {
                 row.put("status", "progress");
                 row.put("percent", p.value().percent());
                 row.put("note", text(p.value().note()));
+                row.put("progressAt", at(p));
             }
         }
         for (Space.Entry<Result> e : space.readAllEntries(Template.of(Result.class), SCAN)) {
@@ -252,8 +271,21 @@ final class ActivityView {
      * winner once a bid holds it, and its state: bidding, awarding, awarded, completed unverified, verified, changes
      * asked, rejected, or failed. A verdict names the task its review was for in its {@code review.task} tag.
      */
-    private static ArrayNode bids(AgentSpaces.GroupContext context, long now) {
-        Space space = context.space(BIDS);
+    static ArrayNode requests(AgentSpaces.GroupContext context, long now) {
+        return requests(context, now, TASKS_SHOWN);
+    }
+
+    static ArrayNode requests(AgentSpaces.GroupContext context, long now, int shown) {
+        if (!context.spaceNames().contains(INBOX)) {
+            return JSON.createArrayNode();
+        }
+        Space space = context.space(INBOX);
+        Map<String, Space.Entry<Response>> answers = new HashMap<>();
+        if (context.spaceNames().contains(OUTBOX)) {
+            for (Space.Entry<Response> e : context.space(OUTBOX).readAllEntries(Template.of(Response.class), SCAN)) {
+                answers.merge(e.value().request(), e, (a, b) -> b.issued().compareTo(a.issued()) > 0 ? b : a);
+            }
+        }
         Map<String, List<Bid>> byKey = new HashMap<>();
         for (Space.Entry<Bid> e : space.readAllEntries(Template.of(Bid.class), SCAN)) {
             byKey.computeIfAbsent(e.value().task(), k -> new ArrayList<>()).add(e.value());
@@ -292,6 +324,11 @@ final class ActivityView {
             row.put("at", at(e));
             row.put("closes", Instant.ofEpochMilli(closes).toString());
             row.put("round", tags.getOrDefault("bids.round", "1"));
+            row.put("kind", tags.getOrDefault("request.kind", ""));
+            row.put("from", tags.getOrDefault("request.from", ""));
+            row.put("brief", text(e.value().brief()));
+            row.put("acceptance", text(e.value().acceptance()));
+            row.put("reopens", tags.getOrDefault("request.reopens", ""));
             held.getValue().ifPresentOrElse(c -> {
                 row.put("state", "awarded");
                 row.put("winner", local(String.valueOf(c.holder())));
@@ -315,6 +352,8 @@ final class ActivityView {
             row.put("id", r.task());
             row.put("title", tags.getOrDefault("task.title", text(r.summary())));
             row.put("summary", text(r.summary()));
+            row.put("kind", tags.getOrDefault("request.kind", ""));
+            row.put("from", tags.getOrDefault("request.from", ""));
             row.put("by", by(e));
             row.put("at", at(e));
             String verdict = verdicts.get(r.task());
@@ -324,6 +363,10 @@ final class ActivityView {
                     : "reject".equals(verdict) ? "rejected"
                     : "completed, unverified");
             row.put("winner", by(e));
+            Space.Entry<Response> answer = answers.remove(r.task());
+            if (answer != null) {
+                answered(row, answer);
+            }
             ArrayNode bids = row.putArray("bids");
             for (Bid b : byKey.getOrDefault(tags.getOrDefault("task.key", ""), List.of())) {
                 ObjectNode line = bids.addObject();
@@ -335,9 +378,132 @@ final class ActivityView {
             }
             rows.add(row);
         }
+        // An answer outlives its request's result in the inbox (30 days to 3): it stands alone.
+        for (Space.Entry<Response> answer : answers.values()) {
+            ObjectNode row = JSON.createObjectNode();
+            row.put("id", answer.value().request());
+            row.put("title", answer.value().title());
+            row.put("at", at(answer));
+            row.putArray("bids");
+            answered(row, answer);
+            rows.add(row);
+        }
+        // The owner's orders no resident has finished carrying out (srad/developer-tools/pws-inbox.md §3.8): a row
+        // with one waiting offers no other action.
+        Map<String, List<Space.Entry<Order>>> orders = new HashMap<>();
+        for (Space.Entry<Order> o : space.readAllEntries(Template.of(Order.class), SCAN)) {
+            orders.computeIfAbsent(o.value().request(), k -> new ArrayList<>()).add(o);
+        }
+        if (space instanceof ReplicatedSpace replicated) {
+            for (ReplicatedSpace.ClaimedEntry<Order> c : replicated.claimedEntries(Template.of(Order.class), SCAN)) {
+                orders.computeIfAbsent(c.entry().value().request(), k -> new ArrayList<>()).add(c.entry());
+            }
+        }
+        for (ObjectNode row : rows) {
+            ArrayNode waiting = row.putArray("orders");
+            for (Space.Entry<Order> o : orders.getOrDefault(row.path("id").asText(), List.of())) {
+                ObjectNode line = waiting.addObject();
+                line.put("id", o.entryId().toString());
+                line.put("action", o.value().action());
+                line.put("from", o.value().from());
+                line.put("reason", text(o.value().reason()));
+                line.put("minutes", o.value().minutes());
+                line.put("at", at(o));
+            }
+            ArrayNode actions = row.putArray("actions");
+            if (waiting.isEmpty()) {
+                actions(row.path("state").asText()).forEach(actions::add);
+            }
+        }
         rows.sort(Comparator.comparing((ObjectNode r) -> r.path("at").asText()).reversed());
         ArrayNode out = JSON.createArrayNode();
-        rows.stream().limit(TASKS_SHOWN).forEach(out::add);
+        rows.stream().limit(shown).forEach(out::add);
+        return out;
+    }
+
+    /** The owner's actions a request in {@code state} allows (srad/developer-tools/pws-inbox.md §3.8). */
+    static List<String> actions(String state) {
+        return switch (state) {
+            case "bidding", "awarding" -> List.of(Order.EXTEND, Order.CANCEL);
+            case "awarded" -> List.of(Order.RELEASE, Order.CANCEL);
+            case "completed, unverified" -> List.of(Order.ACCEPT, Order.REJECT);
+            case "changes asked" -> List.of(Order.ACCEPT, Order.REJECT, Order.REOPEN);
+            case "rejected" -> List.of(Order.ACCEPT, Order.REOPEN);
+            case "verified" -> List.of(Order.REJECT, Order.REOPEN);
+            case "failed", "cancelled" -> List.of(Order.REOPEN);
+            default -> List.of();
+        };
+    }
+
+    /** A request's row with its answer from the outbox, whose state the answer's resident set last. */
+    private static void answered(ObjectNode row, Space.Entry<Response> e) {
+        Response a = e.value();
+        row.put("state", switch (a.state()) {
+            case Response.VERIFIED -> "verified";
+            case Response.CHANGES -> "changes asked";
+            case Response.REJECTED -> "rejected";
+            case Response.FAILED -> "failed";
+            case Response.CANCELLED -> "cancelled";
+            default -> "completed, unverified";
+        });
+        row.put("winner", a.by());
+        row.put("summary", text(a.answer()));
+        ObjectNode answer = row.putObject("answer");
+        answer.put("text", text(a.answer()));
+        a.artifacts().forEach(answer.putArray("artifacts")::add);
+        a.commits().forEach(answer.putArray("commits")::add);
+        answer.put("by", a.by());
+        answer.put("harness", text(a.harness()));
+        answer.put("reviewer", text(a.reviewer()));
+        answer.put("verdict", text(a.verdict()));
+        answer.put("order", text(a.order()));
+        if (a.order() != null) {
+            answer.put("decidedBy", text(a.reviewer()));
+        }
+        answer.put("at", at(e));
+    }
+
+    /**
+     * The metrics space's counts (srad/harness-task-bidding.md §3.5), one row per source and name, sorted by both:
+     * today's count and the last seven days', each day's newest entry. Days are UTC, as the posters write them.
+     */
+    static ArrayNode metrics(AgentSpaces.GroupContext context, long now) {
+        long day = Math.floorDiv(now, 86_400_000L);
+        String today = Instant.ofEpochMilli(day * 86_400_000L).toString().substring(0, 10);
+        String weekStart = Instant.ofEpochMilli((day - 6) * 86_400_000L).toString().substring(0, 10);
+        Map<List<String>, Space.Entry<Metric>> newest = new HashMap<>();
+        for (Space.Entry<Metric> e : context.space(METRICS).readAllEntries(Template.of(Metric.class), METRICS_SCAN)) {
+            Metric m = e.value();
+            if (m.day().compareTo(weekStart) < 0) {
+                continue;
+            }
+            newest.merge(List.of(m.source(), m.name(), m.day()), e,
+                    (a, b) -> b.issued().compareTo(a.issued()) > 0 ? b : a);
+        }
+        Map<List<String>, ObjectNode> rows = new java.util.TreeMap<>(
+                Comparator.comparing((List<String> k) -> k.get(0)).thenComparing(k -> k.get(1)));
+        for (Space.Entry<Metric> e : newest.values()) {
+            Metric m = e.value();
+            ObjectNode row = rows.computeIfAbsent(List.of(m.source(), m.name()), k -> {
+                ObjectNode r = JSON.createObjectNode();
+                r.put("source", m.source());
+                r.put("name", m.name());
+                r.put("today", 0L);
+                r.put("week", 0L);
+                r.put("at", "");
+                return r;
+            });
+            row.put("unit", text(m.unit()));
+            if (m.day().equals(today)) {
+                row.put("today", row.path("today").asLong() + m.value());
+            }
+            row.put("week", row.path("week").asLong() + m.value());
+            if (at(e).compareTo(row.path("at").asText()) > 0) {
+                row.put("at", at(e));
+            }
+        }
+        ArrayNode out = JSON.createArrayNode();
+        rows.values().forEach(out::add);
         return out;
     }
 
@@ -356,6 +522,7 @@ final class ActivityView {
         }
         for (Space.Entry<Reservation> e : context.space(RESERVATIONS).readAllEntries(Template.of(Reservation.class), SCAN)) {
             ObjectNode row = out.addObject();
+            row.put("id", e.entryId().toString());
             row.put("resource", e.value().resource());
             row.put("purpose", text(e.value().purpose()));
             row.put("by", by(e));
@@ -388,7 +555,7 @@ final class ActivityView {
         return out;
     }
 
-    private static ArrayNode live(AgentSpaces.GroupContext context) {
+    private static ArrayNode live(AgentSpaces.GroupContext context, int shown) {
         ArrayNode out = JSON.createArrayNode();
         if (!context.spaceNames().contains(SessionsView.LIVE)) {
             return out;
@@ -396,7 +563,7 @@ final class ActivityView {
         List<Space.Entry<Activity>> all = new ArrayList<>(
                 context.space(SessionsView.LIVE).readAllEntries(Template.of(Activity.class), SCAN));
         all.sort(Comparator.comparingLong((Space.Entry<Activity> e) -> e.value().at()).reversed());
-        for (Space.Entry<Activity> e : all.subList(0, Math.min(LIVE_SHOWN, all.size()))) {
+        for (Space.Entry<Activity> e : all.subList(0, Math.min(shown, all.size()))) {
             Activity a = e.value();
             ObjectNode row = out.addObject();
             row.put("session", a.session());

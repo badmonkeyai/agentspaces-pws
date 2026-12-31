@@ -9,13 +9,38 @@ pub const NAME: &str = "agentspaces";
 pub const RECEIPT: &str = "receipt.json";
 const SKILLS: [&str; 4] = ["agentspaces-coordinate", "agentspaces-memory", "agentspaces-delegate", "agentspaces-review"];
 
-pub fn files() -> BTreeMap<String, &'static str> {
-    let mut files = BTreeMap::from([
-        ("plugin.json".into(), include_str!("../plugin/plugin.json")),
-        ("mcp_config.json".into(), include_str!("../plugin/mcp_config.json")),
-        ("hooks.json".into(), include_str!("../plugin/hooks.json")),
-        ("rules/agentspaces.md".into(), include_str!("../plugin/rules/agentspaces.md")),
-        ("assets/logo.svg".into(), include_str!("../plugin/assets/logo.svg")),
+/// The program the shipped MCP config and hooks name by bare name.
+const SHIPPED: &str = "agentspaces";
+
+/// A word as a POSIX shell reads it back: as it is when it holds only safe characters, else single-quoted.
+fn shell_word(word: &str) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@,=%".contains(c)) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// A string's JSON form without its quotes, to splice into the shipped JSON.
+fn json_inner(text: &str) -> String {
+    let quoted = serde_json::to_string(text).unwrap_or_default();
+    quoted[1..quoted.len() - 1].to_string()
+}
+
+/// The package's files, the MCP server and the hooks naming `bin` (the caller's full path to the binary) in
+/// place of the bare name: an Antigravity started with a PATH that leaves out the binary's folder still runs them.
+/// The bare name gives the shipped files unchanged.
+pub fn files(bin: &str) -> BTreeMap<String, String> {
+    let mcp = include_str!("../plugin/mcp_config.json")
+        .replace(&format!("\"command\": \"{SHIPPED}\""), &format!("\"command\": \"{}\"", json_inner(bin)));
+    let hooks = include_str!("../plugin/hooks.json")
+        .replace(&format!("\"command\": \"{SHIPPED} "), &format!("\"command\": \"{} ", json_inner(&shell_word(bin))));
+    let mut files: BTreeMap<String, String> = BTreeMap::from([
+        ("plugin.json".into(), include_str!("../plugin/plugin.json").into()),
+        ("mcp_config.json".into(), mcp),
+        ("hooks.json".into(), hooks),
+        ("rules/agentspaces.md".into(), include_str!("../plugin/rules/agentspaces.md").into()),
+        ("assets/logo.svg".into(), include_str!("../plugin/assets/logo.svg").into()),
     ]);
     let contents = [
         include_str!("../plugin/skills/agentspaces-coordinate/SKILL.md"),
@@ -23,13 +48,13 @@ pub fn files() -> BTreeMap<String, &'static str> {
         include_str!("../plugin/skills/agentspaces-delegate/SKILL.md"),
         include_str!("../plugin/skills/agentspaces-review/SKILL.md"),
     ];
-    for (name, content) in SKILLS.into_iter().zip(contents) { files.insert(format!("skills/{name}/SKILL.md"), content); }
+    for (name, content) in SKILLS.into_iter().zip(contents) { files.insert(format!("skills/{name}/SKILL.md"), content.into()); }
     files
 }
 fn hash(bytes: &[u8]) -> String { Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
-fn digest() -> String {
+fn digest(bin: &str) -> String {
     let mut all = String::new();
-    for (path, content) in files() { all.push_str(&path); all.push_str(&hash(content.as_bytes())); }
+    for (path, content) in files(bin) { all.push_str(&path); all.push_str(&hash(content.as_bytes())); }
     hash(all.as_bytes())
 }
 /// The digest of a staged package directory, hashed as [`digest`] hashes this build's files: an untouched package
@@ -73,11 +98,11 @@ fn read(path: &Path) -> Result<Value, String> {
 }
 
 /// Persistent staged packages stay at immutable paths because a client may reference them in place.
-pub fn package_path(home: &Path) -> PathBuf { home.join("antigravity/packages").join(digest()) }
+pub fn package_path(home: &Path, bin: &str) -> PathBuf { home.join("antigravity/packages").join(digest(bin)) }
 pub fn receipt_path(home: &Path) -> PathBuf { home.join("antigravity").join(RECEIPT) }
 
-fn check_package(path: &Path) -> Result<(), String> {
-    for (name, content) in files() {
+fn check_package(path: &Path, bin: &str) -> Result<(), String> {
+    for (name, content) in files(bin) {
         let file = path.join(name);
         if std::fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(format!("refusing a linked package file: {}", file.display()));
@@ -119,15 +144,15 @@ fn verify_identity(receipt: &Value, current: &Value) -> Result<(), String> {
 }
 
 /// No user profile is edited directly. `native` invokes agy with each argument passed separately.
-pub fn install(home: &Path, dry: bool, native: &mut impl FnMut(&[String]) -> Result<String, String>) -> Result<Vec<String>, String> {
-    let path = package_path(home);
+pub fn install(home: &Path, bin: &str, dry: bool, native: &mut impl FnMut(&[String]) -> Result<String, String>) -> Result<Vec<String>, String> {
+    let path = package_path(home, bin);
     if dry {
         return Ok(vec![format!("would stage owned native package at {}", path.display()),
             "would inspect existing plugins, validate --strict, then install with agy; no files or processes changed".into()]);
     }
     // An earlier build's installation: verified against its receipt, uninstalled, then this build installed.
     let mut upgraded = false;
-    if receipt_path(home).exists() && read(&receipt_path(home))?["digest"] != digest() {
+    if receipt_path(home).exists() && read(&receipt_path(home))?["digest"] != digest(bin) {
         uninstall(home, false, native)?;
         upgraded = true;
     }
@@ -141,13 +166,13 @@ pub fn install(home: &Path, dry: bool, native: &mut impl FnMut(&[String]) -> Res
             return Err("unrecognized Antigravity installation receipt; kept unchanged".into());
         }
         if let Some(current) = &current { verify_identity(old, current)?; }
-        if old["digest"] != digest() {
+        if old["digest"] != digest(bin) {
             return Err("an older owned package is recorded; uninstall it before installing this build".into());
         }
     }
-    if path.exists() { check_package(&path)?; }
+    if path.exists() { check_package(&path, bin)?; }
     else {
-        for (name, content) in files() {
+        for (name, content) in files(bin) {
             let file = path.join(name);
             std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
             std::fs::write(file, content).map_err(|e| e.to_string())?;
@@ -157,7 +182,7 @@ pub fn install(home: &Path, dry: bool, native: &mut impl FnMut(&[String]) -> Res
     if !present { native(&["plugin".into(), "install".into(), path.to_string_lossy().into_owned()])?; }
     let native_identity = identity(&native(&["plugin".into(), "list".into(), "--json".into()])?)?
         .ok_or("agy did not report the plugin installed; no success receipt written")?;
-    let receipt = json!({"schemaVersion":1,"name":NAME,"digest":digest(),"clientVersion":version.trim(),
+    let receipt = json!({"schemaVersion":1,"name":NAME,"digest":digest(bin),"clientVersion":version.trim(),
         "package":path,"nativeIdentity":native_identity,"nativeValidated":true,"liveCertified":false});
     std::fs::write(receipt_path(home), format!("{}\n", serde_json::to_string_pretty(&receipt).unwrap())).map_err(|e| e.to_string())?;
     let mut out = vec![format!("native package installed: {}", path.display()),
@@ -185,10 +210,10 @@ pub fn uninstall(home: &Path, dry: bool, native: &mut impl FnMut(&[String]) -> R
     Ok(vec!["owned native plugin uninstalled; user profiles and staged package bytes kept".into()])
 }
 
-pub fn status(home: &Path) -> Vec<String> {
-    let path = package_path(home);
+pub fn status(home: &Path, bin: &str) -> Vec<String> {
+    let path = package_path(home, bin);
     let owned = receipt_path(home).is_file();
-    let intact = path.is_dir() && check_package(&path).is_ok();
+    let intact = path.is_dir() && check_package(&path, bin).is_ok();
     vec![format!("owned receipt: {owned}"), format!("staged package intact: {intact}"),
         "contract: documented 2026-12-12; installed-client version must be validated".into(),
         "live CLI adoption: unverified; App/IDE: not certified".into(),
@@ -199,6 +224,19 @@ pub fn status(home: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const BIN: &str = "/opt/agentspaces/bin/agentspaces";
+    #[test]
+    fn the_mcp_server_and_hooks_name_the_binary_by_full_path() {
+        let shipped = files(SHIPPED);
+        assert_eq!(shipped["hooks.json"], include_str!("../plugin/hooks.json"), "the bare name leaves the files as shipped");
+        let full = files("/Users/me/My Tools/agentspaces");
+        let mcp: Value = serde_json::from_str(&full["mcp_config.json"]).unwrap();
+        assert_eq!(mcp["mcpServers"]["agentspaces"]["command"], "/Users/me/My Tools/agentspaces");
+        let hooks: Value = serde_json::from_str(&full["hooks.json"]).unwrap();
+        assert_eq!(hooks["agentspaces"]["SessionStart"][0]["command"], "'/Users/me/My Tools/agentspaces' hook antigravity SessionStart");
+        assert!(!full["hooks.json"].contains("\"agentspaces hook"), "no hook left by bare name");
+        assert_ne!(digest(BIN), digest(SHIPPED), "a package per path, so a move installs afresh");
+    }
     fn temp() -> PathBuf {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         std::env::temp_dir().join(format!("antigravity-setup-{}-{}", std::process::id(), NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)))
@@ -213,10 +251,10 @@ mod tests {
             if args.starts_with(&["plugin".into(),"uninstall".into()]) {present=false;}
             Ok(String::new())
         };
-        install(&home,true,&mut native).unwrap(); assert!(!home.exists());
-        install(&home,false,&mut native).unwrap(); install(&home,false,&mut native).unwrap();
-        std::fs::write(package_path(&home).join("rules/agentspaces.md"),"user edited this").unwrap();
-        assert!(install(&home,false,&mut native).unwrap_err().contains("modified"));
+        install(&home,BIN,true,&mut native).unwrap(); assert!(!home.exists());
+        install(&home,BIN,false,&mut native).unwrap(); install(&home,BIN,false,&mut native).unwrap();
+        std::fs::write(package_path(&home,BIN).join("rules/agentspaces.md"),"user edited this").unwrap();
+        assert!(install(&home,BIN,false,&mut native).unwrap_err().contains("modified"));
         assert!(uninstall(&home,false,&mut native).unwrap_err().contains("modified"));
         assert_eq!(installs,1);
         std::fs::remove_dir_all(home).unwrap();
@@ -237,24 +275,24 @@ mod tests {
         std::fs::write(old.join("skills/one.md"), "earlier").unwrap();
         std::fs::write(receipt_path(&home), json!({"schemaVersion":1,"name":NAME,"digest":dir_digest(&old).unwrap(),
             "package":old,"nativeIdentity":{"name":NAME,"path":"/p","source":"antigravity"}}).to_string()).unwrap();
-        let out = install(&home, false, &mut native).unwrap();
+        let out = install(&home, BIN, false, &mut native).unwrap();
         assert!(out[0].contains("replaced"), "{out:?}");
-        assert_eq!(read(&receipt_path(&home)).unwrap()["digest"], digest());
+        assert_eq!(read(&receipt_path(&home)).unwrap()["digest"], digest(BIN));
         // A staged package changed since it was recorded: nothing removed.
         std::fs::write(receipt_path(&home), json!({"schemaVersion":1,"name":NAME,"digest":dir_digest(&old).unwrap(),
             "package":old,"nativeIdentity":{"name":NAME,"path":"/p","source":"antigravity"}}).to_string()).unwrap();
         std::fs::write(old.join("skills/one.md"), "edited").unwrap();
-        assert!(install(&home, false, &mut native).unwrap_err().contains("differs"));
+        assert!(install(&home, BIN, false, &mut native).unwrap_err().contains("differs"));
         std::fs::remove_dir_all(home).unwrap();
     }
     #[test]
     fn collisions_bad_json_failed_validation_and_dry_run_never_overwrite() {
         let home=temp();
         let mut conflict=|args:&[String]| Ok(if args==["--version"] {"fixture"}else{r#"[{"name":"agentspaces"}]"#}.into());
-        assert!(install(&home,false,&mut conflict).unwrap_err().contains("collision")); assert!(!home.exists());
+        assert!(install(&home,BIN,false,&mut conflict).unwrap_err().contains("collision")); assert!(!home.exists());
         assert!(installed("{}").is_err()); assert!(installed(r#"[{"id":"unknown"}]"#).is_err());
         let mut fail=|args:&[String]| if args.get(1).is_some_and(|s| s=="validate") {Err("validation failed".into())}else{Ok(if args==["--version"] {"fixture"}else{"[]"}.into())};
-        assert!(install(&home,false,&mut fail).is_err()); assert!(!receipt_path(&home).exists());
+        assert!(install(&home,BIN,false,&mut fail).is_err()); assert!(!receipt_path(&home).exists());
         std::fs::remove_dir_all(home).unwrap();
     }
     #[test]
@@ -276,8 +314,8 @@ mod tests {
             if args.get(1).is_some_and(|s| s=="uninstall") {present=false;}
             Ok(if args.get(1).is_some_and(|s| s=="list") {if present {r#"{"plugins":[{"name":"agentspaces"}]}"#}else{"[]"}}else{"fixture"}.into())
         };
-        install(&home,false,&mut native).unwrap(); uninstall(&home,true,&mut native).unwrap(); assert!(receipt_path(&home).exists());
-        uninstall(&home,false,&mut native).unwrap(); assert!(!receipt_path(&home).exists()); assert!(package_path(&home).is_dir());
+        install(&home,BIN,false,&mut native).unwrap(); uninstall(&home,true,&mut native).unwrap(); assert!(receipt_path(&home).exists());
+        uninstall(&home,false,&mut native).unwrap(); assert!(!receipt_path(&home).exists()); assert!(package_path(&home,BIN).is_dir());
         std::fs::remove_dir_all(home).unwrap();
     }
 }

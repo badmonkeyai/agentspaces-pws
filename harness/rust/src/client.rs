@@ -208,6 +208,26 @@ impl HarnessClient {
 
     /// What the group's spaces hold from the last `days` days, by agent, split into what the hooks wrote and
     /// what the model chose to.
+    /// The group's open requests and latest answers (srad/developer-tools/pws-inbox.md).
+    pub async fn inbox(&self) -> Answer {
+        self.call("GET", "/harness/v1/inbox", None).await
+    }
+
+    /// The headless workers' settings and what each is doing.
+    pub async fn workers(&self) -> Answer {
+        self.call("GET", "/harness/v1/workers", None).await
+    }
+
+    /// An owner's action on request `id` (srad/developer-tools/pws-inbox.md §3.8).
+    pub async fn order(&self, id: &str, action: &str, body: &Value) -> Answer {
+        self.call("POST", &format!("/harness/v1/inbox/{}/{}", segment(id), segment(action)), Some(body)).await
+    }
+
+    /// Issues a request to the group's inbox.
+    pub async fn ask(&self, request: &Value) -> Answer {
+        self.call("POST", "/harness/v1/inbox", Some(request)).await
+    }
+
     pub async fn usage(&self, days: Option<&str>) -> Answer {
         let days = days.filter(|d| d.chars().all(|c| c.is_ascii_digit()) && !d.is_empty()).unwrap_or("1");
         self.call("GET", &format!("/harness/v1/usage?days={days}"), None).await

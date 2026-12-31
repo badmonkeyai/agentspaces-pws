@@ -43,11 +43,14 @@ public final class HarnessSchemas implements SchemaRegistry {
 
     /**
      * The harness records, in the order D4 lists them, then {@link Activity} (D12), {@link SpaceInfo} (D13) and
-     * {@link Data} (D14), then {@link Bid} (srad/harness-task-bidding.md).
+     * {@link Data} (D14), then {@link Bid} and {@link Metric} (srad/harness-task-bidding.md) and {@link Response}
+     * and {@link Order} (srad/developer-tools/pws-inbox.md), then {@link Status}, {@link Mission} and {@link Deviation}
+     * (srad/developer-tools/pws-sfs-planner.md).
      */
     public static final List<Class<? extends Record>> RECORDS = List.of(
             Note.class, Task.class, Progress.class, Result.class, Reservation.class, Presence.class,
-            Checkpoint.class, Activity.class, SpaceInfo.class, Data.class, Bid.class);
+            Checkpoint.class, Activity.class, SpaceInfo.class, Data.class, Bid.class, Metric.class, Response.class,
+            Order.class, Status.class, Mission.class, Deviation.class);
 
     private static final String DEFAULT_SUFFIX = "#v1";
 

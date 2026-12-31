@@ -63,6 +63,12 @@ fn every_record_vector_round_trips_byte_for_byte() {
             "SpaceInfo" => round_trip::<records::SpaceInfo>(vector),
             "Data" => round_trip::<records::Data>(vector),
             "Bid" => round_trip::<records::Bid>(vector),
+            "Metric" => round_trip::<records::Metric>(vector),
+            "Response" => round_trip::<records::Response>(vector),
+            "Order" => round_trip::<records::Order>(vector),
+            "Status" => round_trip::<records::Status>(vector),
+            "Mission" => round_trip::<records::Mission>(vector),
+            "Deviation" => round_trip::<records::Deviation>(vector),
             other => panic!("a vector of an unknown record: {other}"),
         }
         if !seen.contains(&record) {
@@ -72,7 +78,7 @@ fn every_record_vector_round_trips_byte_for_byte() {
     let schemas: Vec<String> = seen.iter().map(|r| format!("aspace:harness/{r}@1")).collect();
     assert_eq!(schemas, records::SCHEMAS, "a vector for every record, in the order D4 lists them");
     assert!(records::SCHEMAS.iter().all(|s| s.starts_with(records::NAMESPACE) && s.ends_with("@1")));
-    assert_eq!(records::registry().len(), 11);
+    assert_eq!(records::registry().len(), 17);
 }
 
 #[test]
@@ -113,4 +119,20 @@ fn the_bounds_are_the_java_records_bounds() {
     assert!(activity.check().is_err());
     let null_lists: records::Note = serde_json::from_str(r#"{"title":"t","tags":null}"#).unwrap();
     assert!(null_lists.tags.is_empty() && null_lists.refs.is_empty());
+}
+
+/// pws-sfs-planner §3.11: a session action names its session, and a request action names none.
+#[test]
+fn session_orders_name_their_session() {
+    let order = |action: &str, session: Option<&str>| records::Order {
+        request: "r".into(),
+        action: action.into(),
+        from: "owner".into(),
+        session: session.map(Into::into),
+        ..Default::default()
+    };
+    assert!(order(records::Order::NUDGE, None).check().unwrap_err().0.contains("names its session"));
+    assert!(order(records::Order::CANCEL, Some("s1")).check().unwrap_err().0.contains("names no session"));
+    assert!(order(records::Order::UNLOCK, Some("s1")).check().is_ok());
+    assert!(order(records::Order::UNLOCK, Some("s1")).for_session());
 }

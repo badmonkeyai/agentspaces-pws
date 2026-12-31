@@ -30,7 +30,9 @@
 
 use std::time::Duration;
 
-use agentspaces::space::{EntryId, Lease, Template};
+use agentspaces::peer::PeerError;
+use agentspaces::space::{EntryId, Lease, SpaceError, Template};
+use agentspaces::wire::records::RecordError;
 use agentspaces::wire::cbor::{Map, Value as Cbor};
 use serde_json::{Value, json};
 
@@ -40,6 +42,8 @@ use crate::records::{Progress, Record as _, Reservation, Result as TaskResult, T
 
 /// The tag that names a task for claims: a random key written with it, so a claim takes that task.
 pub const TASK_KEY: &str = "task.key";
+/// The tag on a finished task's `Result` that names the task it was part of (its `parent`).
+pub const PARENT: &str = "task.parent";
 /// The tag a result carries naming the agent that published the task, for that session's inbox.
 pub const PUBLISHER: &str = "task.publisher";
 /// How long a task waits to be claimed, by default.
@@ -247,13 +251,34 @@ pub async fn inbox(resident: &Resident, session: &Snapshot, space: Option<&str>,
     Ok(json!({"results": results, "claimed": held, "reviews": reviews}))
 }
 
-/// One task a session holds, as its inbox lists it.
-#[derive(Debug, Clone)]
+/// One task a session holds, as its inbox lists it. Kept on disk (`<home>/claims.json`), so a restarted resident
+/// readopts the takes its sessions held (PSP-HD-05).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Claim {
     pub session: String,
     pub id: String,
     pub title: String,
     pub expires: i64,
+    /// The space the take is in: the task space, a created space, or the inbox for a won request.
+    #[serde(default)]
+    pub space: String,
+    /// The local name of the session's agent, which holds the take (`<peer>/<agent>`).
+    #[serde(default)]
+    pub agent: String,
+    /// The mission and plan step the task is, from its `plan.mission` and `plan.step` tags.
+    #[serde(default)]
+    pub mission: Option<String>,
+    #[serde(default)]
+    pub step: i32,
+}
+
+/// The tags a mission's request carries (srad/developer-tools/pws-sfs-planner.md §3.2).
+pub const PLAN_MISSION: &str = "plan.mission";
+pub const PLAN_STEP: &str = "plan.step";
+
+/// The mission and step a task's tags name.
+pub fn mission_of(tags: &Map) -> (Option<String>, i32) {
+    (text_tag(tags, PLAN_MISSION), text_tag(tags, PLAN_STEP).and_then(|s| s.parse().ok()).unwrap_or(0).max(0))
 }
 
 /// `task_claim`: takes the task `id` as `session`'s agent for `hold` (15 minutes by default).
@@ -285,15 +310,21 @@ pub async fn claim(resident: &Resident, session: &Snapshot, space: Option<&str>,
     out["claimed"] = json!(true);
     out["claimExpires"] = json!(iso_instant(expires));
     out["next"] = json!("report with task_update: progress renews the claim; completed or failed finishes it");
+    let (mission, step) = mission_of(taken.entry().tags());
     resident
         .remember_claim(Claim {
             session: session.session_id.clone(),
             id: taken.entry_id().as_str().to_string(),
             title: taken.value().title.clone(),
             expires,
+            space: tasks.clone(),
+            agent: session.agent.clone(),
+            mission,
+            step,
         })
         .await;
     taken.release();
+    super::status::write(resident, &session.session_id, super::status::Moment::Claim).await;
     Ok(out)
 }
 
@@ -302,13 +333,17 @@ pub async fn claim(resident: &Resident, session: &Snapshot, space: Option<&str>,
 pub async fn update(resident: &Resident, session: &Snapshot, space: Option<&str>, id: &str, u: Update)
                     -> Result<Value, Fail> {
     let given = space;
+    // An owner's order released the task from this session (pws-inbox.md §3.8): its claim is left to lapse.
+    if let Some(why) = resident.released_from(id, &session.session_id).await {
+        return Err(Fail::conflict(why));
+    }
     let mut tasks = super::created::resolve(resident, given, &resident.settings().spaces.tasks).await?;
     let mut space = resident.session_space(&session.session_id, &tasks).await?;
     let entry_id = EntryId::new(id);
     let mut held = space.held(&entry_id, HELD_WAIT).await?;
-    // A bid task the session won is held in harness-bids (srad/harness-task-bidding.md): found there too.
+    // A request the session won is held in the inbox (srad/developer-tools/pws-inbox.md): found there too.
     if held.is_none() && given.is_none() {
-        let bids = resident.settings().spaces.bids.clone();
+        let bids = resident.settings().spaces.inbox.clone();
         let bid_space = resident.session_space(&session.session_id, &bids).await?;
         if let Some(t) = bid_space.held(&entry_id, HELD_WAIT).await? {
             (tasks, space, held) = (bids, bid_space, Some(t));
@@ -316,7 +351,7 @@ pub async fn update(resident: &Resident, session: &Snapshot, space: Option<&str>
     }
     let mut taken = held
         .ok_or_else(|| Fail::conflict(format!("this session does not hold task {id}: claim it first, or its claim lapsed")))?;
-    let bid_task = tasks == resident.settings().spaces.bids;
+    let bid_task = tasks == resident.settings().spaces.inbox;
     let mut redactions = 0;
     let note = redact(resident, u.note.as_deref(), &mut redactions);
     match u.status.as_str() {
@@ -324,18 +359,38 @@ pub async fn update(resident: &Resident, session: &Snapshot, space: Option<&str>
             let progress = Progress { task: id.to_string(), note, percent: u.percent.unwrap_or(-1), artifacts: u.artifacts };
             progress.check().map_err(|e| Fail::bad(e.0))?;
             space.write(&progress, lease(Duration::from_secs(3600)), Map::new()).await?;
-            let expires = taken.renew(lease(CLAIM_LEASE)).await?;
+            // A claim taken before the resident restarted was signed by an agent key that died with the old process,
+            // and a renewal re-signs it under its first stamp, which no certificate of the new key covers: the
+            // progress is written, and the session is told when the claim lapses.
+            let (expires, lapses) = match taken.renew(lease(CLAIM_LEASE)).await {
+                Ok(expires) => (expires, None),
+                Err(SpaceError::Peer(PeerError::Record(RecordError::NoCoveringCertificate { .. }))) => {
+                    let at = taken.expires_at_millis();
+                    (at, Some(format!("the claim was taken before the resident restarted and cannot be renewed: it \
+lapses at {}. Finish the task with task_update before then, or claim it again once it lapses.", iso_instant(at))))
+                }
+                Err(e) => return Err(e.into()),
+            };
             resident.renew_claim(&session.session_id, id, expires).await;
             resident.shared_something(&session.session_id).await;
-            Ok(json!({"id": id, "status": "progress", "claimExpires": iso_instant(expires), "redactions": redactions}))
+            super::status::write(resident, &session.session_id, super::status::Moment::Progress).await;
+            let mut out = json!({"id": id, "status": "progress", "claimExpires": iso_instant(expires), "redactions": redactions});
+            if let Some(lapses) = lapses {
+                out["renewed"] = json!(false);
+                out["warning"] = json!(lapses);
+            }
+            Ok(out)
         }
         status @ ("completed" | "failed") => {
             let publisher = taken.entry().issuer().to_string();
-            // A finished bid task asks for its review in the same step: read what the request needs first.
-            let bid = if bid_task && status == "completed" {
+            let taken_tags = &taken.entry().tags().clone();
+            // A finished request asks for its review in the same step, and its answer goes to the outbox: read
+            // what both need first.
+            let task_value = space.get_typed::<Task>(&entry_id).await?.map(|v| v.value().clone());
+            let bid = if bid_task {
                 let key = text_tag(taken.entry().tags(), TASK_KEY).unwrap_or_default();
                 let round = text_tag(taken.entry().tags(), super::bids::ROUND).and_then(|r| r.parse().ok()).unwrap_or(1);
-                space.get_typed::<Task>(&entry_id).await?.map(|v| (v.value().clone(), key, round))
+                task_value.clone().map(|t| (t, key, round))
             } else {
                 None
             };
@@ -352,6 +407,11 @@ pub async fn update(resident: &Resident, session: &Snapshot, space: Option<&str>
             result.check().map_err(|e| Fail::bad(e.0))?;
             let mut tags = Map::new();
             tags.insert(Cbor::Text(PUBLISHER.into()), Cbor::Text(publisher));
+            // A subtask's result names the request or task it was part of, so a reader keeps a finished part in
+            // its request's split (the dev dashboard's Inbox view, srad/developer-tools/pws-inbox.md IO-15).
+            if let Some(parent) = task_value.as_ref().and_then(|t| t.parent.clone()) {
+                tags.insert(Cbor::Text(PARENT.into()), Cbor::Text(parent));
+            }
             if bid_task {
                 // A bid task's result names the task, so a reader shows its title and bids after it is finished.
                 if let Some(key) = text_tag(taken.entry().tags(), TASK_KEY) {
@@ -360,14 +420,35 @@ pub async fn update(resident: &Resident, session: &Snapshot, space: Option<&str>
                 if let Some((task, _, _)) = &bid {
                     tags.insert(Cbor::Text("task.title".into()), Cbor::Text(task.title.chars().take(200).collect()));
                 }
+                // And who asked, and for what, so the request still says so once it is finished.
+                for (k, v) in super::bids::Request::tags_of(taken_tags) {
+                    tags.insert(Cbor::Text(k), Cbor::Text(v));
+                }
             }
             let written = taken.complete_with(&result, lease(RESULT_TTL), tags).await?;
             resident.forget_claim(&session.session_id, id).await;
             resident.shared_something(&session.session_id).await;
+            super::keep::finished(resident, &session.session_id).await;
+            super::status::write(resident, &session.session_id, super::status::Moment::Finish {
+                task: id.to_string(), title: task_value.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
+                failed: status == "failed", note: result.summary.clone() }).await;
             let mut out = json!({"id": id, "status": status, "result": written.as_str(), "redactions": redactions});
-            if let Some((task, key, round)) = bid {
+            if let Some((task, _, _)) = &bid {
+                // Every request ends with its answer in the outbox, written here, whatever the model does (§6.1).
+                let answer = super::outbox::answer(resident, session, super::outbox::Answer {
+                    request: id.to_string(),
+                    title: task.title.clone(),
+                    state: if status == "completed" { crate::records::Response::UNVERIFIED } else { crate::records::Response::FAILED },
+                    answer: result.summary.clone(),
+                    artifacts: artifacts.clone(),
+                    commits: commits.clone(),
+                }).await?;
+                out["answer"] = json!(answer);
+            }
+            if let Some((task, key, round)) = bid.filter(|_| status == "completed") {
                 let review = super::bids::request_review(resident, session, id, &task, &key, round,
-                    result.summary.as_deref(), artifacts, commits, tests_text.as_deref()).await?;
+                    super::bids::Request::tags_of(taken_tags), result.summary.as_deref(), artifacts, commits,
+                    tests_text.as_deref()).await?;
                 out["review"] = review["id"].clone();
                 out["next"] = json!("a bid task's work is confirmed by a reviewer of another harness: the task reads completed, unverified, until the verdict reaches task_inbox");
             }
@@ -421,10 +502,28 @@ pub async fn reserve(resident: &Resident, session: &Snapshot, path: &str, purpos
     Ok(json!({"id": id.as_str(), "resource": resource, "expires": iso_instant(now_millis() + hold.as_millis() as i64)}))
 }
 
-/// `release`: withdraws one of this session's reservations.
-pub async fn release(resident: &Resident, session: &Snapshot, id: &str) -> Result<Value, Fail> {
+/// `release`: withdraws one of this session's reservations, named by its `id`, or every one it holds on `path`
+/// (automatic ones included).
+pub async fn release(resident: &Resident, session: &Snapshot, id: Option<&str>, path: Option<&str>) -> Result<Value, Fail> {
     let name = &resident.settings().spaces.reservations;
     let space = resident.session_space(&session.session_id, name).await?;
+    let id = match (id, path) {
+        (Some(id), None) => id,
+        (None, Some(path)) => {
+            let resource = resource(session, path)?;
+            let held = resident.fleet().space(name).read_all_typed::<Reservation>(&Template::of::<Reservation>(), READ_LIMIT).await?;
+            let mut released = Vec::new();
+            for v in held.iter().filter(|v| v.value().resource == resource && v.value().session == session.session_id) {
+                space.cancel(v.view().entry_id()).await?;
+                released.push(v.view().entry_id().as_str().to_string());
+            }
+            if released.is_empty() {
+                return Err(Fail::not_found(format!("this session holds no reservation of {resource}")));
+            }
+            return Ok(json!({"resource": resource, "released": released}));
+        }
+        _ => return Err(Fail::bad("name the reservation's id or its path, one of them")),
+    };
     let entry = space
         .get_typed::<Reservation>(&EntryId::new(id))
         .await?

@@ -7,6 +7,22 @@ What changed in the personal workspace (PWS) and its harness for coding agents (
 The first public version, from its own repository. It builds on the AgentSpaces 0.8.0 core. Nothing is
 on Maven Central yet; build from a clone, as [CONTRIBUTING.md](CONTRIBUTING.md) lays out.
 
+- **The command center and hot deploy, phase 1 of the SFS Planner (2026-12-31).** The PWS page opens on
+  **Command**: a pulse line, each member's work in progress with a state (moving, quiet, idle with work, gone) and the
+  evidence for it, every lock held with `ok` or `stale`, the whole backlog with stuck items first, and the spaces
+  (`GET /pws/api/v1/groups/{key}/command`, thresholds `pws.command.*`). Nudge, Offer, Stop and Release write owner's
+  orders: `Order@1` gains an optional `session` and five session actions (`nudge`, `offer`, `stop`, `unlock`,
+  `unclaim`) that the session's resident carries out. The spaces view names each space's replica state.
+  `tools/hot-deploy.sh` upgrades the PWS and the resident one holder at a time, so the group's spaces stay populated
+  and no claim, reservation or award is lost. See `docs/systems-engineering/srad/developer-tools/pws-sfs-planner.md`
+  §3.11, §3.12 and §10.2.
+- **The SFS Planner, phase 0 (2026-12-31).** Three new harness records, `Status`, `Mission` and `Deviation`, in Java
+  and Rust with golden vectors, and two new spaces in every group the PWS holds, `plans` and `status`. A new module,
+  `sfs-planner/`, builds `sfs-planner.jar`: the SFS Planner and the Developer SME, two Embabel agents that are also
+  `@SpaceAgent`s, each on a dial-only peer of its own. The PWS starts the jar beside its own after the home group
+  opens, stops it by closing its standard input, and runs without it (`pws.sfs.enabled`). So far the agents only
+  prove the path: the planner asks the SME through the SME's card. See
+  `docs/systems-engineering/srad/developer-tools/pws-sfs-planner.md` §10.1.
 - **The data cache (2026-12-12).** Notes state things about files; the group's `data` space now holds the files'
   text. Every harness's hooks cache the files a session reads and edits (before and after the edit) as
   `aspace:harness/Data@1` entries for 60 minutes, and two new MCP tools, `cache_get` and `cache_put`, let a model

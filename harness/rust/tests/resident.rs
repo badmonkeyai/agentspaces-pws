@@ -697,7 +697,7 @@ async fn two_residents_hand_off_a_task_with_artifacts() {
         assert!(started.elapsed() < Duration::from_secs(20), "the reservation reaches the other resident");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    coord::release(&ra, &sa, held["id"].as_str().unwrap()).await.unwrap();
+    coord::release(&ra, &sa, held["id"].as_str(), None).await.unwrap();
 
     // D13: A creates a space for the work; B finds it, and both use it for tasks and notes.
     use agentspaces_harness::resident::{created, notes};
@@ -1221,7 +1221,7 @@ async fn grok_context_tasks_artifacts_reviews_and_attribution_share_the_resident
     for (h,id,pids) in [("grok","grok-one",vec![101,100]),("codex","codex-one",vec![201]),("claude-code","claude-one",vec![301])] {
         let (s,_)=r.register(SessionRequest{harness:h.into(),session_id:id.into(),cwd:Some(repo.clone()),pids,..Default::default()}).await.unwrap();if h=="grok"{grok=Some(s);}
     }
-    let caller=|h:&str,pid:&str|mcp::Caller{harness:Some(h.into()),project:Some(repo.clone()),client:Some(pid.into())};
+    let caller=|h:&str,pid:&str|mcp::Caller{harness:Some(h.into()),project:Some(repo.clone()),client:Some(pid.into()),..Default::default()};
     let g=caller("grok","101");let c=caller("codex","201");let claude=caller("claude-code","301");let grok=grok.unwrap();
     let context=call(&r,&g,"session_context",json!({})).await;
     assert_eq!(context["session"],"grok-one");assert_eq!(context["capabilities"]["completionReminder"],"native-hook-dependent");assert!(context["context"].as_str().unwrap().contains("codex-one"));
@@ -1340,11 +1340,11 @@ fn the_data_cache_holds_what_sessions_read_and_edit() {
 /// Biddable tasks (srad/harness-task-bidding.md): two sessions of different harnesses bid; when the window closes the
 /// better bid (higher confidence, then lower estimate) gets the task, claimed for its session; finishing it writes its
 /// review request, which the winner's session may never take and the other harness takes at once; a reject returns
-/// the task to bidding for one more window. Reads are counted per agent.
+/// the task to bidding for one more window. Reads are counted per agent and posted to the metrics space.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_biddable_task_goes_to_the_better_bid_and_its_work_is_reviewed_by_another_harness() {
     use agentspaces_harness::Env;
-    use agentspaces_harness::resident::{bids, coord, join, reviews, Resident, SessionRequest, Settings};
+    use agentspaces_harness::resident::{bids, coord, join, metrics, outbox, reviews, Resident, SessionRequest, Settings};
     let base = Scratch::new("resident-bids");
     let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "bids"), ("AGENTSPACES_PWS", "off"),
                        ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
@@ -1361,8 +1361,10 @@ async fn a_biddable_task_goes_to_the_better_bid_and_its_work_is_reviewed_by_anot
     let p = coord::Publish { title: "Add retry".into(), brief: Some("Retry 5xx with backoff".into()),
         acceptance: Some("a test shows three retries".into()), ..Default::default() };
     let no_criteria = coord::Publish { title: "No criteria".into(), ..Default::default() };
-    assert!(bids::publish(&resident, &claude, no_criteria, Duration::from_secs(1), 1).await.is_err(), "acceptance is required");
-    let task = bids::publish(&resident, &claude, p, Duration::from_secs(1), 1).await.unwrap();
+    let request = || bids::Request::of(&claude, None, Some("the owner".into())).unwrap();
+    assert!(bids::publish(&resident, &claude, no_criteria, Duration::from_secs(1), 1, request()).await.is_err(), "acceptance is required");
+    assert!(bids::Request::of(&claude, Some("poem".into()), None).is_err(), "kind is answer or change");
+    let task = bids::publish(&resident, &claude, p, Duration::from_secs(1), 1, request()).await.unwrap();
     let id = task["id"].as_str().unwrap().to_string();
     let offer = |estimate, confidence| bids::Offer { estimate, confidence, approach: Some("backoff in Upload".into()), withdraw: false };
     bids::bid(&resident, &claude, &id, offer(10, 60)).await.unwrap();
@@ -1371,6 +1373,8 @@ async fn a_biddable_task_goes_to_the_better_bid_and_its_work_is_reviewed_by_anot
     let listed = bids::list(&resident, &claude, Some(&repo)).await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["bids"].as_array().unwrap().len(), 2);
+    assert_eq!(listed[0]["kind"], "change", "a request from a repository is a change by default");
+    assert_eq!(listed[0]["from"], "the owner");
 
     tokio::time::sleep(Duration::from_millis(1_200)).await; // the window closes
     bids::award_due(&resident).await;
@@ -1392,17 +1396,815 @@ async fn a_biddable_task_goes_to_the_better_bid_and_its_work_is_reviewed_by_anot
     let done = coord::update(&resident, &codex, None, &id, coord::Update { status: "completed".into(),
         note: Some("retry added".into()), tests: Some("3 passed".into()), ..Default::default() }).await.unwrap();
     let review = done["review"].as_str().expect("a review request").to_string();
+    // Its answer is in the outbox at once, written by the resident, unverified until the verdict.
+    let answers = outbox::read(&resident, Some(&id), 10).await.unwrap();
+    let answer = &answers["responses"][0];
+    assert_eq!(answer["state"], "unverified", "{answers}");
+    assert_eq!(answer["answer"], "retry added");
+    assert_eq!(answer["by"], codex.agent.as_str());
     assert!(reviews::claim(&resident, &codex, &review).await.is_err(), "the winner never reviews its own bid task");
     reviews::claim(&resident, &claude, &review).await.expect("another harness takes it at once");
     let verdict = reviews::complete(&resident, &claude, &review, "reject", "no test of the retries", Vec::new()).await.unwrap();
     let again = verdict["returnedToBidding"].as_str().expect("back to bidding").to_string();
     let reopened = bids::list(&resident, &claude, Some(&repo)).await;
-    assert!(reopened.iter().any(|t| t["id"] == again.as_str() && t["round"] == 2), "{reopened:?}");
+    assert!(reopened.iter().any(|t| t["id"] == again.as_str() && t["round"] == 2 && t["from"] == "the owner"),
+        "round 2 keeps who asked: {reopened:?}");
+    // The verdict replaced the answer: one answer per request, rejected, with the reviewer and its reason.
+    let answers = outbox::read(&resident, Some(&id), 10).await.unwrap();
+    assert_eq!(answers["responses"].as_array().unwrap().len(), 1, "{answers}");
+    assert_eq!(answers["responses"][0]["state"], "rejected");
+    assert_eq!(answers["responses"][0]["reviewer"], claude.agent.as_str());
+    assert_eq!(answers["responses"][0]["verdict"], "no test of the retries");
+    let posted = resident.fleet().space("outbox")
+        .read_all_typed::<agentspaces_harness::records::Response>(&agentspaces::space::Template::of::<agentspaces_harness::records::Response>(), 100)
+        .await.unwrap();
+    assert_eq!(posted.len(), 1, "the older answer was cancelled: {posted:?}");
 
+    // Reads are posted to the metrics space, where every tool posts its counts; a new count replaces the one before.
     resident.count_read(&codex.agent, "cache_get").await;
     resident.count_read(&codex.agent, "space_put").await; // not a read
-    let reads = resident.reads_since(1).await;
+    metrics::post_reads(&resident).await;
+    let reads = metrics::reads_since(&resident, 1).await;
     assert_eq!(reads.get(&codex.agent).and_then(|t| t.get("cache_get")), Some(&1));
     assert!(reads.get(&codex.agent).is_some_and(|t| !t.contains_key("space_put")));
+    resident.count_read(&codex.agent, "cache_get").await;
+    metrics::post_reads(&resident).await;
+    let reads = metrics::reads_since(&resident, 1).await;
+    assert_eq!(reads.get(&codex.agent).and_then(|t| t.get("cache_get")), Some(&2));
+    let posted = resident.fleet().space("metrics")
+        .read_all_typed::<agentspaces_harness::records::Metric>(&agentspaces::space::Template::of::<agentspaces_harness::records::Metric>(), 100)
+        .await.unwrap();
+    let cache_gets: Vec<_> = posted.iter().filter(|m| m.value().source == codex.agent && m.value().name == "reads.cache_get").collect();
+    assert_eq!(cache_gets.len(), 1, "the newer count replaced the older: {posted:?}");
+    assert_eq!(cache_gets[0].value().day, metrics::day_text(agentspaces_harness::resident::support::now_millis() / 86_400_000));
+    let report = agentspaces_harness::resident::usage::report(&resident, 1).await;
+    let row = report["agents"].as_array().unwrap().iter().find(|a| a["agent"] == codex.agent.as_str()).cloned().unwrap();
+    assert_eq!(row["reads"], 2, "{row}");
     resident.close().await;
+}
+
+/// TB-07: a winner that never reports loses the task when its claim lapses, and the next bid takes it; the first
+/// winner never takes it back. The winner's claim is shortened to 30 seconds for the test (`bid_claim_lease`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bid_winner_that_never_starts_loses_the_task_to_the_next_bid() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{bids, coord, join, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-bids-lapse");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "lapse"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let mut settings = Settings::new(base.dir.join("h"));
+    settings.bid_settle = Duration::from_secs(1);
+    settings.bid_claim_lease = Duration::from_secs(30);
+    let resident = std::sync::Arc::new(Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap());
+    let repo = base.repo();
+    let register = |harness: &str, id: &str| {
+        let (resident, repo, harness, id) = (resident.clone(), repo.clone(), harness.to_string(), id.to_string());
+        async move {
+            resident.register(SessionRequest { harness, session_id: id, cwd: Some(repo.clone()), repo: Some(repo),
+                ..Default::default() }).await.unwrap().0
+        }
+    };
+    let (publisher, best, next) = (register("claude-code", "l1").await, register("codex", "l2").await, register("grok", "l3").await);
+    let task = bids::publish(&resident, &publisher, coord::Publish { title: "Lapse".into(), acceptance: Some("done".into()),
+        ..Default::default() }, Duration::from_secs(1), 1, bids::Request::of(&publisher, None, None).unwrap()).await.unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+    let offer = |estimate, confidence| bids::Offer { estimate, confidence, approach: None, withdraw: false };
+    bids::bid(&resident, &best, &id, offer(10, 90)).await.unwrap();
+    bids::bid(&resident, &next, &id, offer(10, 50)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+
+    let holds = |session: &'static str| {
+        let resident = resident.clone();
+        async move {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+            resident.claims_of(session).await.iter().any(|c| c.expires > now)
+        }
+    };
+    // The award: the best bid holds it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !holds("l2").await && std::time::Instant::now() < deadline {
+        bids::award_due(&resident).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(holds("l2").await, "the best bid won");
+    assert!(!holds("l3").await);
+
+    // The winner never reports. Its claim lapses after 30 s, and the next bid takes the task on a later tick.
+    let started = std::time::Instant::now();
+    let deadline = started + Duration::from_secs(60);
+    while !holds("l3").await && std::time::Instant::now() < deadline {
+        bids::award_due(&resident).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    println!("measured: the next bid took the task {} s after the award", started.elapsed().as_secs());
+    assert!(holds("l3").await, "the next bid holds the task once the winner's claim lapsed");
+    assert!(started.elapsed() >= Duration::from_secs(25), "not before the winner's claim lapsed");
+    assert!(!holds("l2").await, "the first winner does not take it back");
+    resident.close().await;
+}
+
+/// The outbox (srad/developer-tools/pws-inbox.md IO-05, IO-16): every request ends with its answer there, written by
+/// the resident. An `answer` request approved by another harness reads verified, with the reviewer; one whose winner
+/// fails reads failed, with what the winner reported.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_request_ends_with_its_answer_in_the_outbox() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{bids, coord, join, outbox, reviews, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-outbox");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "outbox"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let mut settings = Settings::new(base.dir.join("h"));
+    settings.bid_settle = Duration::from_secs(1);
+    let resident = std::sync::Arc::new(Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap());
+    let (cli, _) = resident.register(SessionRequest { harness: "cli".into(), session_id: "o0".into(), ..Default::default() })
+        .await.unwrap();
+    let (codex, _) = resident.register(SessionRequest { harness: "codex".into(), session_id: "o1".into(), ..Default::default() })
+        .await.unwrap();
+    let (claude, _) = resident.register(SessionRequest { harness: "claude-code".into(), session_id: "o2".into(),
+        ..Default::default() }).await.unwrap();
+
+    // One request at a time: codex alone bids, and the award gives it the task.
+    let won = |title: &'static str| {
+        let (resident, cli, codex) = (resident.clone(), cli.clone(), codex.clone());
+        async move {
+            let request = bids::Request::of(&cli, None, Some("the owner".into())).unwrap();
+            assert_eq!(request.kind, "answer", "a request from outside a repository asks for an answer");
+            let task = bids::publish(&resident, &cli, coord::Publish { title: title.into(), brief: Some("Explain it".into()),
+                acceptance: Some("names the cause".into()), ..Default::default() }, Duration::from_secs(1), 1, request)
+                .await.unwrap();
+            let id = task["id"].as_str().unwrap().to_string();
+            bids::bid(&resident, &codex, &id, bids::Offer { estimate: 5, confidence: 80, approach: None, withdraw: false })
+                .await.unwrap();
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            for _ in 0..100 {
+                bids::award_due(&resident).await;
+                if resident.claims_of("o1").await.iter().any(|c| c.id == id) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(1_500)).await; // the take judged
+            assert!(resident.claims_of("o1").await.iter().any(|c| c.id == id), "codex holds {id}");
+            id
+        }
+    };
+
+    let id = won("Why does the upload stall").await;
+    let done = coord::update(&resident, &codex, None, &id, coord::Update { status: "completed".into(),
+        note: Some("The retry loop waits on a closed socket.".into()), artifacts: vec!["bafkreireport".into()],
+        ..Default::default() }).await.unwrap();
+    let review = done["review"].as_str().unwrap().to_string();
+    reviews::claim(&resident, &claude, &review).await.unwrap();
+    reviews::complete(&resident, &claude, &review, "approve", "The cause is right.", Vec::new()).await.unwrap();
+    let answer = outbox::read(&resident, Some(&id), 10).await.unwrap()["responses"][0].clone();
+    assert_eq!(answer["state"], "verified", "{answer}");
+    assert_eq!(answer["answer"], "The retry loop waits on a closed socket.");
+    assert_eq!(answer["artifacts"], serde_json::json!(["bafkreireport"]));
+    assert_eq!(answer["by"], codex.agent.as_str());
+    assert_eq!(answer["harness"], "codex");
+    assert_eq!(answer["reviewer"], claude.agent.as_str());
+    assert_eq!(answer["title"], "Why does the upload stall");
+    let results = resident.fleet().space("inbox")
+        .read_all_typed::<agentspaces_harness::records::Result>(
+            &agentspaces::space::Template::of::<agentspaces_harness::records::Result>(), 100).await.unwrap();
+    let result = results.iter().find(|r| r.value().task == id).expect("the winner's result");
+    assert_eq!(result.view().tag("request.from"), Some("the owner"), "a finished request still says who asked");
+    assert_eq!(result.view().tag("request.kind"), Some("answer"));
+
+    // A part of the request, split off as a task with the request as its parent: its result names the parent, so a
+    // reader keeps the finished part in the request's split.
+    let part = coord::publish(&resident, &codex, coord::Publish { title: "Reproduce the stall".into(),
+        parent: Some(id.clone()), ..Default::default() }).await.unwrap()["id"].as_str().unwrap().to_string();
+    coord::claim(&resident, &claude, None, &part, None).await.unwrap();
+    coord::update(&resident, &claude, None, &part, coord::Update { status: "completed".into(),
+        note: Some("reproduced with a 2 GB file".into()), ..Default::default() }).await.unwrap();
+    let results = resident.fleet().space("harness-tasks")
+        .read_all_typed::<agentspaces_harness::records::Result>(
+            &agentspaces::space::Template::of::<agentspaces_harness::records::Result>(), 100).await.unwrap();
+    let finished = results.iter().find(|r| r.value().task == part).expect("the part's result");
+    assert_eq!(finished.view().tag("task.parent"), Some(id.as_str()), "the result names its parent request");
+
+    let failed = won("Port the parser").await;
+    coord::update(&resident, &codex, None, &failed, coord::Update { status: "failed".into(),
+        note: Some("The grammar file is missing.".into()), ..Default::default() }).await.unwrap();
+    let answer = outbox::read(&resident, Some(&failed), 10).await.unwrap()["responses"][0].clone();
+    assert_eq!(answer["state"], "failed", "{answer}");
+    assert_eq!(answer["answer"], "The grammar file is missing.");
+    let all = outbox::read(&resident, None, 10).await.unwrap();
+    assert_eq!(all["responses"].as_array().unwrap().len(), 2, "one answer per request, newest first: {all}");
+    assert_eq!(all["responses"][0]["request"], failed.as_str());
+    resident.close().await;
+}
+
+/// The owner's actions (srad/developer-tools/pws-inbox.md §3.8, IO-17 to IO-19): each is an `Order` a resident carries
+/// out once. Cancel ends an open or an awarded request with a cancelled answer; extend writes a request again with a new
+/// window and keeps its bids; release lets the winner's claim lapse to the next bid while refusing the winner's
+/// reports; accept and reject decide an answer for good, closing an open review and outranking a later verdict; reopen
+/// starts a new round. An order the state does not allow is refused before it is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_orders_cancel_extend_release_decide_and_reopen_requests() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{bids, coord, join, orders, outbox, reviews, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-orders");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "orders"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let mut settings = Settings::new(base.dir.join("h"));
+    settings.bid_settle = Duration::from_secs(1);
+    settings.bid_claim_lease = Duration::from_secs(20);
+    let resident = std::sync::Arc::new(Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap());
+    let register = |harness: &str, id: &str| {
+        let (resident, harness, id) = (resident.clone(), harness.to_string(), id.to_string());
+        async move { resident.register(SessionRequest { harness, session_id: id, ..Default::default() }).await.unwrap().0 }
+    };
+    let (cli, codex, claude) = (register("cli", "q0").await, register("codex", "q1").await, register("claude-code", "q2").await);
+    let ask = |action: &str, reason: Option<&str>, minutes: i32| orders::Ask {
+        action: action.into(), from: "the owner".into(), reason: reason.map(str::to_string), minutes };
+    let publish = |title: &'static str, window: Duration| {
+        let (resident, cli) = (resident.clone(), cli.clone());
+        async move {
+            let request = bids::Request::of(&cli, None, Some("the owner".into())).unwrap();
+            bids::publish(&resident, &cli, coord::Publish { title: title.into(), brief: Some("Explain it".into()),
+                acceptance: Some("names the cause".into()), ..Default::default() }, window, 1, request)
+                .await.unwrap()["id"].as_str().unwrap().to_string()
+        }
+    };
+    let offer = |confidence| bids::Offer { estimate: 5, confidence, approach: None, withdraw: false };
+    let holds = |session: &'static str, id: String| {
+        let resident = resident.clone();
+        async move {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+            resident.claims_of(session).await.iter().any(|c| c.id == id && c.expires > now)
+        }
+    };
+    // A request codex wins (claude bids lower when `second` is set).
+    let won = |title: &'static str, second: bool| {
+        let (resident, codex, claude) = (resident.clone(), codex.clone(), claude.clone());
+        async move {
+            let id = publish(title, Duration::from_secs(1)).await;
+            bids::bid(&resident, &codex, &id, offer(90)).await.unwrap();
+            if second {
+                bids::bid(&resident, &claude, &id, offer(50)).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            for _ in 0..100 {
+                bids::award_due(&resident).await;
+                if holds("q1", id.clone()).await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(1_500)).await; // the take judged
+            assert!(holds("q1", id.clone()).await, "codex holds {id}");
+            id
+        }
+    };
+    let answer = |id: String| {
+        let resident = resident.clone();
+        async move { outbox::read(&resident, Some(&id), 10).await.unwrap()["responses"][0].clone() }
+    };
+
+    // Refusals: an unknown request, an unknown action, and an action the state does not allow.
+    let open = publish("Why is the build slow", Duration::from_secs(60)).await;
+    assert_eq!(orders::issue(&resident, &cli, "no-such-request", ask("cancel", None, 0)).await.unwrap_err().status, 404);
+    assert_eq!(orders::issue(&resident, &cli, &open, ask("delete", None, 0)).await.unwrap_err().status, 400);
+    let refused = orders::issue(&resident, &cli, &open, ask("accept", None, 0)).await.unwrap_err();
+    assert_eq!(refused.status, 409);
+    assert!(refused.message.contains("bidding allows extend, cancel"), "{}", refused.message);
+
+    // Cancel while bidding: one order at a time, then a cancelled answer that names who asked.
+    let order = orders::issue(&resident, &cli, &open, ask("cancel", Some("asked by mistake"), 0)).await.unwrap();
+    assert_eq!(order["state"], "bidding");
+    assert_eq!(orders::issue(&resident, &cli, &open, ask("cancel", None, 0)).await.unwrap_err().status, 409);
+    assert_eq!(orders::pending(&resident, &open).await.len(), 1);
+    orders::carry_out(&resident).await;
+    let a = answer(open.clone()).await;
+    assert_eq!(a["state"], "cancelled", "{a}");
+    assert_eq!(a["answer"], "Cancelled by the owner: asked by mistake");
+    assert!(orders::pending(&resident, &open).await.is_empty(), "the order is carried out once");
+    assert!(bids::list(&resident, &cli, None).await.iter().all(|r| r["id"] != open.as_str()));
+
+    // Extend while awarding: the request is written again with a new window, and the bid made still counts.
+    let slow = publish("Why is the cache cold", Duration::from_secs(1)).await;
+    bids::bid(&resident, &claude, &slow, offer(70)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    orders::issue(&resident, &cli, &slow, ask("extend", None, 5)).await.unwrap();
+    orders::carry_out(&resident).await;
+    let listed = bids::list(&resident, &cli, None).await;
+    let again = listed.iter().find(|r| r["title"] == "Why is the cache cold").expect("the extended request").clone();
+    assert_ne!(again["id"], slow.as_str(), "a new id");
+    assert_eq!(again["state"], "bidding", "{again}");
+    assert_eq!(again["from"], "the owner");
+    assert_eq!(again["bids"].as_array().unwrap().len(), 1, "the bid made before still counts: {again}");
+    let extended = again["id"].as_str().unwrap().to_string();
+    orders::issue(&resident, &cli, &extended, ask("cancel", None, 0)).await.unwrap();
+    orders::carry_out(&resident).await;
+
+    // Cancel once awarded: the holder's resident ends it, the winner can no longer report, and a work run would stop.
+    let held = won("Why does the upload stall", false).await;
+    orders::issue(&resident, &cli, &held, ask("cancel", None, 0)).await.unwrap();
+    orders::carry_out(&resident).await;
+    assert!(!holds("q1", held.clone()).await, "the claim is gone");
+    let a = answer(held.clone()).await;
+    assert_eq!(a["state"], "cancelled", "{a}");
+    assert_eq!(a["by"], codex.agent.as_str(), "the answer names the winner it was taken from");
+    assert!(coord::update(&resident, &codex, None, &held, coord::Update { status: "completed".into(),
+        ..Default::default() }).await.is_err(), "the winner no longer holds it");
+
+    // Release: the winner's reports are refused, its claim lapses, and the next bid takes the request.
+    let released = won("Port the parser", true).await;
+    orders::issue(&resident, &cli, &released, ask("release", Some("stuck for an hour"), 0)).await.unwrap();
+    orders::carry_out(&resident).await;
+    let refused = coord::update(&resident, &codex, None, &released, coord::Update { status: "progress".into(),
+        ..Default::default() }).await.unwrap_err();
+    assert!(refused.message.contains("Released by the owner: stuck for an hour"), "{}", refused.message);
+    let started = std::time::Instant::now();
+    while !holds("q2", released.clone()).await && started.elapsed() < Duration::from_secs(60) {
+        bids::award_due(&resident).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    println!("measured: the next bid took the released request {} s after the release", started.elapsed().as_secs());
+    assert!(holds("q2", released.clone()).await, "the next bid holds it once the claim lapsed");
+    assert!(!holds("q1", released.clone()).await, "the released winner does not take it back");
+
+    // Accept: the answer turns verified for good, and the open review closes with it.
+    let accepted = won("Why is the queue deep", false).await;
+    let done = coord::update(&resident, &codex, None, &accepted, coord::Update { status: "completed".into(),
+        note: Some("A consumer is stuck.".into()), ..Default::default() }).await.unwrap();
+    let review = done["review"].as_str().unwrap().to_string();
+    let refused = orders::issue(&resident, &cli, &accepted, ask("reopen", None, 0)).await.unwrap_err();
+    assert!(refused.message.contains("unverified allows accept, reject"), "{}", refused.message);
+    orders::issue(&resident, &cli, &accepted, ask("accept", Some("Matches what I saw."), 0)).await.unwrap();
+    orders::carry_out(&resident).await;
+    let a = answer(accepted.clone()).await;
+    assert_eq!(a["state"], "verified", "{a}");
+    assert_eq!(a["reviewer"], "the owner");
+    assert_eq!(a["verdict"], "Accepted by the owner: Matches what I saw.");
+    assert!(reviews::claim(&resident, &claude, &review).await.is_err(), "the open review closed");
+
+    // Reject while a reviewer holds the review: the owner's verdict stands, and the reviewer's reject starts no round.
+    let rejected = won("Why is the disk full", false).await;
+    let done = coord::update(&resident, &codex, None, &rejected, coord::Update { status: "completed".into(),
+        note: Some("Logs.".into()), ..Default::default() }).await.unwrap();
+    let review = done["review"].as_str().unwrap().to_string();
+    reviews::claim(&resident, &claude, &review).await.unwrap();
+    orders::issue(&resident, &cli, &rejected, ask("reject", Some("Too thin."), 0)).await.unwrap();
+    orders::carry_out(&resident).await;
+    let verdict = reviews::complete(&resident, &claude, &review, "reject", "No evidence.", Vec::new()).await.unwrap();
+    assert!(verdict.get("returnedToBidding").is_none(), "{verdict}");
+    let a = answer(rejected.clone()).await;
+    assert_eq!(a["state"], "rejected", "{a}");
+    assert_eq!(a["reviewer"], "the owner", "the owner's verdict outranks the reviewer's");
+
+    // Reopen: a new round with the request's text, why it was reopened, and the request it reopens.
+    orders::issue(&resident, &cli, &rejected, ask("reopen", Some("Show the du output."), 2)).await.unwrap();
+    orders::carry_out(&resident).await;
+    let listed = bids::list(&resident, &cli, None).await;
+    let round = listed.iter().find(|r| r["reopens"] == rejected.as_str()).expect("the new round").clone();
+    assert_eq!(round["round"], 2, "{round}");
+    assert_eq!(round["title"], "Why is the disk full");
+    assert_eq!(round["state"], "bidding");
+    assert!(round["brief"].as_str().unwrap().starts_with("Reopened by the owner: Show the du output."), "{round}");
+    resident.close().await;
+}
+
+/// An owner's cancel stops the headless work run on the request (srad/developer-tools/pws-inbox.md §3.8): the stand-in
+/// CLI would work for a minute, and the run ends within seconds of the order, leaving the cancelled answer as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_cancel_stops_the_worker_run_on_the_request() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{bids, coord, join, orders, outbox, workers, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-orders-worker");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "ordersw"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let home = base.dir.join("h");
+    let mut settings = Settings::new(home.clone());
+    settings.bid_settle = Duration::from_secs(1);
+    settings.worker_bid_timeout = Duration::from_secs(20);
+    settings.worker_work_timeout = Duration::from_secs(120);
+    let resident = std::sync::Arc::new(Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap());
+    let stub = base.dir.join("stub-codex");
+    std::fs::write(&stub, r#"#!/bin/sh
+case "$AGENTSPACES_WORKER_MODE" in
+  bid) echo '{"bid": true, "estimate": 5, "confidence": 90}' ;;
+  work) sleep 60 & echo $! > "$0.child"; wait; echo "finished anyway" ;;
+esac
+"#).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = workers::Config { daily_cap: 20, ..Default::default() };
+    config.harnesses.insert("codex".into(), workers::Worker { enabled: true, repos: vec![base.repo()], max: 1, allow: vec![],
+        command: Some(stub.display().to_string()) });
+    workers::write_config(&home, &config).unwrap();
+    let (cli, _) = resident.register(SessionRequest { harness: "cli".into(), session_id: "c0".into(), ..Default::default() })
+        .await.unwrap();
+    let request = bids::Request::of(&cli, Some("answer".into()), Some("the owner".into())).unwrap();
+    let id = bids::publish(&resident, &cli, coord::Publish { title: "Why is it slow".into(), acceptance: Some("x".into()),
+        ..Default::default() }, Duration::from_secs(2), 1, request).await.unwrap()["id"].as_str().unwrap().to_string();
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let mut working = false;
+    for _ in 0..150 {
+        workers::tick(&resident).await;
+        bids::award_due(&resident).await;
+        let t = now();
+        if resident.claims_of("worker-codex").await.iter().any(|c| c.id == id && c.expires > t)
+            && resident.workers_running("codex").await == 1 {
+            working = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(working, "the codex worker won the request and its work run started");
+    tokio::time::sleep(Duration::from_secs(1)).await; // the run is under way
+    orders::issue(&resident, &cli, &id, orders::Ask { action: "cancel".into(), from: "the owner".into(), reason: None,
+        minutes: 0 }).await.unwrap();
+    let ordered = std::time::Instant::now();
+    orders::carry_out(&resident).await;
+    while resident.workers_running("codex").await > 0 && ordered.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("measured: the work run ended {} ms after the order", ordered.elapsed().as_millis());
+    assert_eq!(resident.workers_running("codex").await, 0, "the run stopped");
+    assert!(ordered.elapsed() < Duration::from_secs(30), "well before the stand-in's minute of work");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let answer = outbox::read(&resident, Some(&id), 5).await.unwrap()["responses"][0].clone();
+    assert_eq!(answer["state"], "cancelled", "the stopped run left the cancelled answer as it is: {answer}");
+    assert_eq!(answer["by"], "harness-codex-worker");
+    // The stop ended the stand-in's own child too (its process group), not the shell alone.
+    // Its own child, by pid: another program on the machine may run a `sleep 60` of its own.
+    let child = std::fs::read_to_string(base.dir.join("stub-codex.child")).unwrap().trim().to_string();
+    let alive = std::process::Command::new("kill").args(["-0", &child]).stderr(Stdio::null()).status().unwrap().success();
+    assert!(!alive, "no sleep left behind: {child}");
+    resident.close().await;
+}
+
+/// Headless workers (srad/developer-tools/pws-inbox.md §3.4, IO-07 to IO-13, IO-16), against stand-in CLIs. Codex
+/// and Grok workers bid on a request from this machine; Codex's better bid wins, its work run's last message is the
+/// answer in the outbox, and Grok's worker reviews it (never Codex's), so it reads verified. A work run that fails
+/// still leaves a failed answer. A request from another peer gets no worker bid, nor does one a live session of the
+/// harness is there for.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_workers_bid_work_and_review_an_inbox_request() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{bids, coord, join, outbox, workers, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-workers");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "workers"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let home = base.dir.join("h");
+    let mut settings = Settings::new(home.clone());
+    settings.bid_settle = Duration::from_secs(1);
+    settings.worker_review_delay = Duration::ZERO;
+    settings.worker_bid_timeout = Duration::from_secs(20);
+    settings.worker_work_timeout = Duration::from_secs(20);
+    settings.worker_review_timeout = Duration::from_secs(20);
+    let resident = std::sync::Arc::new(Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap());
+    let repo = base.repo();
+
+    // The stand-ins: they answer by the run they are in, as each harness's model would.
+    let stub = |name: &str, confidence: u32| {
+        let path = base.dir.join(name);
+        std::fs::write(&path, format!(r#"#!/bin/sh
+case "$AGENTSPACES_WORKER_MODE" in
+  bid) echo "I looked at it."; echo '{{"bid": true, "estimate": 5, "confidence": {confidence}, "approach": "read the code"}}' ;;
+  work) if [ -f "{fail}" ]; then echo "crashed" >&2; exit 1; fi; echo "The stall is a retry loop waiting on a closed socket." ;;
+  review) echo 'Checked it. {{"verdict": "approve", "summary": "{name} checked the cause"}}' ;;
+esac
+"#, fail = base.dir.join("fail").display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    let mut config = workers::Config { daily_cap: 20, ..Default::default() };
+    for (harness, confidence) in [("codex", 90), ("grok", 40)] {
+        config.harnesses.insert(harness.into(), workers::Worker { enabled: true, repos: vec![repo.clone()], max: 1,
+            allow: vec![], command: Some(stub(&format!("stub-{harness}"), confidence)) });
+    }
+    workers::write_config(&home, &config).unwrap();
+    let (cli, _) = resident.register(SessionRequest { harness: "cli".into(), session_id: "w0".into(), ..Default::default() })
+        .await.unwrap();
+
+    let ask = |title: &'static str| {
+        let (resident, cli) = (resident.clone(), cli.clone());
+        async move {
+            let request = bids::Request::of(&cli, Some("answer".into()), Some("the owner".into())).unwrap();
+            bids::publish(&resident, &cli, coord::Publish { title: title.into(), brief: Some("Explain it".into()),
+                acceptance: Some("names the cause".into()), ..Default::default() }, Duration::from_secs(2), 1, request)
+                .await.unwrap()["id"].as_str().unwrap().to_string()
+        }
+    };
+    // Runs the resident's ticker work until the request's answer reaches `state`.
+    let until = |id: String, state: &'static str| {
+        let resident = resident.clone();
+        async move {
+            for _ in 0..300 {
+                workers::tick(&resident).await;
+                bids::award_due(&resident).await;
+                let answers = outbox::read(&resident, Some(&id), 5).await.unwrap();
+                if answers["responses"][0]["state"] == state {
+                    return answers["responses"][0].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            panic!("no {state} answer for {id}: {}", outbox::read(&resident, Some(&id), 5).await.unwrap());
+        }
+    };
+
+    let id = ask("Why does the upload stall").await;
+    let answer = until(id.clone(), "verified").await;
+    assert_eq!(answer["by"], "harness-codex-worker", "the better bid (Codex, 90 sure) did the work: {answer}");
+    assert_eq!(answer["answer"], "The stall is a retry loop waiting on a closed socket.");
+    assert_eq!(answer["reviewer"], "harness-grok-worker", "the other harness's worker reviewed it");
+    assert_eq!(answer["verdict"], "stub-grok checked the cause");
+    let bids_made = resident.fleet().space("inbox")
+        .read_all_typed::<agentspaces_harness::records::Bid>(&agentspaces::space::Template::of::<agentspaces_harness::records::Bid>(), 100)
+        .await.unwrap();
+    let mut harnesses: Vec<_> = bids_made.iter().filter(|b| !b.value().task.is_empty()).filter_map(|b| b.value().harness.clone()).collect();
+    harnesses.sort();
+    harnesses.dedup();
+    assert_eq!(harnesses, ["codex", "grok"], "both workers bid");
+    let logs = std::fs::read_dir(home.join("workers")).unwrap().count();
+    assert!(logs >= 4, "each run left its log: {logs}");
+    assert!(resident.counted_today("harness-codex-worker", "worker.runs").await >= 2, "codex: a bid run and a work run");
+    assert!(resident.counted_today("harness-grok-worker", "worker.runs").await >= 2, "grok: a bid run and a review run");
+    assert_eq!(resident.workers_running("codex").await, 0);
+
+    // A work run that fails still ends the request with its answer: failed, and why.
+    std::fs::write(base.dir.join("fail"), "").unwrap();
+    let failed = ask("Port the parser").await;
+    let answer = until(failed.clone(), "failed").await;
+    assert_eq!(answer["by"], "harness-codex-worker");
+    assert!(answer["answer"].as_str().unwrap().contains("ended without an answer"), "{answer}");
+    std::fs::remove_file(base.dir.join("fail")).unwrap();
+
+    // A request from another peer: no worker bids on it.
+    let foreign = resident.fleet().space("inbox").write(&agentspaces_harness::records::Task { title: "From elsewhere".into(),
+        acceptance: Some("x".into()), ..Default::default() }, agentspaces_harness::resident::lease(Duration::from_secs(600)), {
+        let mut tags = agentspaces::wire::cbor::Map::new();
+        for (k, v) in [("task.key", "k-foreign".to_string()), ("bids.closes", (agentspaces_harness::resident::support::now_millis() + 60_000).to_string()),
+                       ("bids.round", "1".into()), ("request.kind", "answer".into()), ("request.from", "a stranger".into()),
+                       ("request.origin", "zSomeOtherPeer".into())] {
+            tags.insert(agentspaces::wire::cbor::Value::Text(k.into()), agentspaces::wire::cbor::Value::Text(v));
+        }
+        tags
+    }).await.unwrap();
+    // A live Grok session (not a worker's run) in the same place: Grok's worker leaves the next request to it.
+    resident.register(SessionRequest { harness: "grok".into(), session_id: "g-live".into(), ..Default::default() }).await.unwrap();
+    let left = ask("Count the callers").await;
+    for _ in 0..30 {
+        workers::tick(&resident).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let listed = bids::list(&resident, &cli, None).await;
+    let bids_on = |id: &str| listed.iter().find(|t| t["id"] == id).map(|t| t["bids"].as_array().unwrap().iter()
+        .filter_map(|b| b["harness"].as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+    assert!(bids_on(foreign.as_str()).is_empty(), "no worker bids on another peer's request");
+    assert_eq!(bids_on(&left), ["codex"], "a live Grok session keeps Grok's worker off it");
+    resident.close().await;
+}
+
+/// A hot deploy restarts the resident under its sessions (srad/developer-tools/pws-sfs-planner.md §3.12): the claims
+/// it remembered are on disk, the restarted resident readopts each take its session's agent holds (PSP-HD-05), a
+/// bridge naming the session registers it from its headers before any hook (PSP-HD-04), and the session's
+/// `task_update` still finds its task held and finishes it. The claim is not renewed after the restart (a new agent
+/// key covers no stamp of the old one), and progress says when it lapses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_resident_readopts_its_claims_and_task_update_still_works() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{coord, join, Resident, SessionRequest, Settings, CLAIMS_FILE};
+
+    let base = Scratch::new("resident-readopt");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "keeper"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let home = base.dir.join("h");
+    let start = || {
+        let (home, env) = (home.clone(), env.clone());
+        async move {
+            let joined = join::join(&home, &env, Duration::from_secs(30)).await.unwrap();
+            let mut settings = Settings::new(home);
+            settings.durable = true;
+            Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap()
+        }
+    };
+    let repo = base.repo();
+    let session = |harness: &str, id: &str| SessionRequest { harness: harness.into(), session_id: id.into(),
+        cwd: Some(repo.clone()), ..Default::default() };
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+
+    let first = start().await;
+    let (author, _) = first.register(session("cli", "author")).await.unwrap();
+    let (worker, _) = first.register(session("codex", "thr_worker")).await.unwrap();
+    let task = coord::publish(&first, &author, coord::Publish { title: "Survive the deploy".into(), brief: Some("b".into()),
+        ..Default::default() }).await.unwrap();
+    let id = task["id"].as_str().unwrap().to_string();
+    let claimed = coord::claim(&first, &worker, None, &id, Some(Duration::from_secs(90))).await.unwrap();
+    assert_eq!(claimed["claimed"], true);
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(home.join(CLAIMS_FILE)).unwrap()).unwrap();
+    assert!(kept.to_string().contains(&id), "the claim is on disk: {kept}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(home.join(CLAIMS_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert!(first.flush_spaces().await >= 1);
+    first.close().await;
+    let _ = first.fleet().close().await;
+
+    let again = start().await;
+    assert!(again.restore_spaces().await >= 1);
+    again.hold_spaces().await;
+    assert_eq!(again.readopt_claims().await, 1, "the kept take is still this peer's");
+    let claim = again.claims_of("thr_worker").await.into_iter().find(|c| c.id == id).expect("the claim is remembered");
+    assert!(claim.expires > now() && claim.expires <= now() + 90_000, "kept with the expiry it holds: {}", claim.expires - now());
+
+    // No hook came yet: the bridge names the session the resident told it before, and it is registered from that.
+    let (named, kept) = again.attribute_as(None, Some("codex"), Some(&repo), Some("4242"), Some("thr_worker")).await.unwrap();
+    assert_eq!((named.session_id.as_str(), kept), ("thr_worker", true));
+    assert_eq!(named.agent, worker.agent, "the same agent as before the restart");
+    let (twice, _) = again.attribute_as(None, Some("codex"), Some(&repo), Some("4242"), None).await.unwrap();
+    assert_eq!(twice.session_id, "thr_worker", "the bridge's process now names it");
+    assert!(again.attribute_as(None, Some("codex"), Some(&repo), None, Some("implicit-codex-x")).await.unwrap().0
+        .session_id != "implicit-codex-x", "an implicit name is never registered from a header");
+
+    // Progress is written, but the claim cannot be renewed: the agent key that took it died with the old process.
+    let progress = coord::update(&again, &named, None, &id, coord::Update { status: "progress".into(),
+        note: Some("still mine".into()), ..Default::default() }).await.unwrap();
+    assert_eq!(progress["renewed"], false, "{progress}");
+    assert!(progress["warning"].as_str().unwrap().contains("lapses at"), "{progress}");
+    let done = coord::update(&again, &named, None, &id, coord::Update { status: "completed".into(),
+        note: Some("done after the restart".into()), tests: Some("restart test".into()), ..Default::default() }).await.unwrap();
+    assert_eq!(done["status"], "completed");
+    assert!(again.claims_of("thr_worker").await.iter().all(|c| c.id != id), "a finished claim is forgotten");
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(home.join(CLAIMS_FILE)).unwrap()).unwrap();
+    assert!(!kept.to_string().contains(&id), "and gone from disk");
+    again.close().await;
+    let _ = again.fleet().close().await;
+}
+
+/// Each live session keeps one `Status` in `status` (PSP-SC-03), as its own agent; a session holding no task is offered
+/// the open work that fits it at its stop, one hold per finished task (PSP-KG-06..09); the owner's orders on a session
+/// reach the resident hosting it (PSP-CC-06); and `release` by path withdraws automatic reservations too.
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_report_status_keep_going_and_take_the_owners_orders() {
+    use agentspaces::space::{Lease, Template};
+    use agentspaces::wire::cbor::Map;
+    use agentspaces_harness::Env;
+    use agentspaces_harness::records::{Order, Status};
+    use agentspaces_harness::resident::{coord, join, keep, orders, status, Resident, SessionRequest, Settings};
+
+    let base = Scratch::new("resident-keep-going");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "keep"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let resident = std::sync::Arc::new(Resident::new(joined.fleet.clone(), joined.group_name, joined.source,
+                                                     Settings::new(base.dir.join("h"))).unwrap());
+    let repo = base.repo();
+    let session = |harness: &str, id: &str| SessionRequest { harness: harness.into(), session_id: id.into(),
+        cwd: Some(repo.clone()), ..Default::default() };
+    let (author, _) = resident.register(session("cli", "author")).await.unwrap();
+    let (k1, _) = resident.register(session("codex", "k1")).await.unwrap();
+    let publish = |title: &'static str| {
+        let (resident, author) = (resident.clone(), author.clone());
+        async move {
+            coord::publish(&resident, &author, coord::Publish { title: title.into(), brief: Some("b".into()),
+                ..Default::default() }).await.unwrap()["id"].as_str().unwrap().to_string()
+        }
+    };
+    let statuses = || {
+        let resident = resident.clone();
+        async move {
+            resident.fleet().space("status").read_all_typed::<Status>(&Template::of::<Status>(), 20).await.unwrap()
+                .into_iter().filter(|v| v.value().session.as_deref() == Some("k1")).collect::<Vec<_>>()
+        }
+    };
+
+    // Status: the session says what it does; a claim replaces the entry; what it said holds until it says otherwise.
+    let put = status::put(&resident, &k1, Some("working".into()), Some("reading the parser".into()), None, None).await.unwrap();
+    assert_eq!(put["state"], "working");
+    assert!(status::put(&resident, &k1, Some("busy".into()), None, None, None).await.is_err(), "one of the five states");
+    let first = publish("Fix the parser").await;
+    coord::claim(&resident, &k1, None, &first, None).await.unwrap();
+    let now = statuses().await;
+    assert_eq!(now.len(), 1, "one entry per session, replaced");
+    assert_eq!(now[0].value().task.as_deref(), Some(first.as_str()));
+    assert_eq!(now[0].value().note.as_deref(), Some("reading the parser"));
+    assert_eq!(now[0].view().issuer(), k1.agent_id, "written as the session's agent");
+    assert!(now[0].view().tags().get("auto").is_some(), "the resident's own write");
+    let said = status::put(&resident, &k1, None, None, Some("the lexer".into()), None).await.unwrap();
+    assert_eq!((said["note"].as_str(), said["next"].as_str()), (Some("reading the parser"), Some("the lexer")));
+    let said = status::put(&resident, &k1, None, Some(String::new()), None, None).await.unwrap();
+    assert!(said["note"].as_str().is_none_or(|n| n.starts_with("task:")), "an empty note clears it: {said}");
+    assert!(statuses().await[0].view().tags().get("auto").is_none(), "status_put is the model's");
+
+    // Keep going: a claim continues, once; a finished task lets the next stop offer fitting work, even while continuing.
+    let second = publish("Write the lexer test").await;
+    let held = keep::gate(&resident, &k1, false).await.expect("held back");
+    assert!(held.contains(&format!("continue task {first}: Fix the parser")), "{held}");
+    assert!(!held.to_lowercase().contains("then stop"), "{held}");
+    assert!(keep::gate(&resident, &k1, false).await.is_none(), "no second hold without a finished task");
+    assert!(keep::gate(&resident, &k1, true).await.is_none());
+    status::write(&resident, "k1", status::Moment::Prompt).await;
+    coord::update(&resident, &k1, None, &first, coord::Update { status: "completed".into(), note: Some("fixed".into()),
+        ..Default::default() }).await.unwrap();
+    let offer = keep::gate(&resident, &k1, true).await.expect("a finished task allows another hold");
+    assert!(offer.contains("Write the lexer test") && offer.contains("task_claim"), "{offer}");
+    assert!(keep::gate(&resident, &k1, false).await.is_none());
+    let done = statuses().await;
+    assert_eq!((done[0].value().state.as_str(), done[0].value().task.as_deref()), ("done", Some(first.as_str())),
+               "the finished task, with no claim");
+
+    // The owner's orders on a session: written to the inbox, taken once by the resident hosting the session.
+    let inbox = resident.fleet().space("inbox");
+    let order = |action: &str, request: &str, session: &str| Order { request: request.into(), action: action.into(),
+        from: "the owner".into(), reason: None, minutes: 0, session: Some(session.into()) };
+    let lease = Lease::parse("10m").unwrap();
+    inbox.write(&order(Order::STOP, "k1", "k1"), lease, Map::new()).await.unwrap();
+    inbox.write(&order(Order::NUDGE, "elsewhere", "elsewhere"), lease, Map::new()).await.unwrap();
+    orders::carry_out(&resident).await;
+    assert!(keep::state_of(&resident, "k1").await.off, "stopped by the owner");
+    keep::finished(&resident, "k1").await;
+    assert!(keep::gate(&resident, &k1, false).await.is_none(), "an owner's stop holds nothing back");
+    keep::prompted(&resident, "k1").await;
+    assert!(!keep::state_of(&resident, "k1").await.off, "until the next prompt");
+    let left = inbox.read_all_typed::<Order>(&Template::of::<Order>(), 20).await.unwrap();
+    assert_eq!(left.iter().map(|o| o.value().session.clone().unwrap()).collect::<Vec<_>>(), ["elsewhere"],
+               "an order for a session hosted elsewhere is left; ours is taken");
+    inbox.write(&order(Order::OFFER, &second, "k1"), lease, Map::new()).await.unwrap();
+    orders::carry_out(&resident).await;
+    assert_eq!(keep::state_of(&resident, "k1").await.offer.as_deref(), Some(second.as_str()));
+    let offered = keep::gate(&resident, &k1, false).await.expect("the offer holds the stop");
+    assert!(offered.contains("The owner offers this session"), "{offered}");
+    orders::carry_out(&resident).await;
+    assert!(keep::state_of(&resident, "k1").await.offer.is_none(), "an order is carried out once");
+
+    // unclaim releases the session's claim; unlock withdraws its reservation, an automatic one included.
+    coord::claim(&resident, &k1, None, &second, None).await.unwrap();
+    inbox.write(&order(Order::UNCLAIM, &second, "k1"), lease, Map::new()).await.unwrap();
+    orders::carry_out(&resident).await;
+    assert!(resident.claims_of("k1").await.iter().all(|c| c.id != second), "unclaimed");
+    assert!(coord::update(&resident, &k1, None, &second, coord::Update { status: "progress".into(), ..Default::default() })
+        .await.is_err(), "the session no longer holds it");
+    assert!(coord::auto_reserve(&resident, &k1, "src/parser.rs").await.is_none());
+    let reservations = || {
+        let resident = resident.clone();
+        async move {
+            resident.fleet().space("harness-reservations")
+                .read_all_typed::<agentspaces_harness::records::Reservation>(&Template::of::<agentspaces_harness::records::Reservation>(), 20).await.unwrap()
+                .into_iter().filter(|v| v.value().session == "k1").map(|v| v.view().entry_id().as_str().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    let auto = reservations().await;
+    assert_eq!(auto.len(), 1);
+    inbox.write(&order(Order::UNLOCK, &auto[0], "k1"), lease, Map::new()).await.unwrap();
+    orders::carry_out(&resident).await;
+    assert!(reservations().await.is_empty(), "unlocked");
+
+    // release by path: every reservation of the session on the file, the automatic one too.
+    coord::auto_reserve(&resident, &k1, "src/lexer.rs").await;
+    coord::reserve(&resident, &k1, "src/lexer.rs", Some("lexer".into()), None).await.unwrap();
+    assert_eq!(reservations().await.len(), 2);
+    let released = coord::release(&resident, &k1, None, Some("src/lexer.rs")).await.unwrap();
+    assert_eq!(released["released"].as_array().unwrap().len(), 2, "{released}");
+    assert!(reservations().await.is_empty());
+    assert!(coord::release(&resident, &k1, None, Some("src/lexer.rs")).await.is_err(), "nothing left to release");
+    assert!(coord::release(&resident, &k1, Some("x"), Some("src/lexer.rs")).await.is_err(), "one of id or path");
+
+    // At most ten holds a day, however many tasks finish.
+    let third = publish("Document the parser").await;
+    let mut holds = 0;
+    for _ in 0..14 {
+        keep::finished(&resident, "k1").await;
+        holds += usize::from(keep::gate(&resident, &k1, false).await.is_some());
+    }
+    assert!(holds >= 1 && holds < 14, "{third} offered {holds} times");
+    assert_eq!(keep::state_of(&resident, "k1").await.holds, keep::DAILY_HOLDS, "at most ten a day");
+    resident.close().await;
+    let _ = resident.fleet().close().await;
+}
+
+/// `AGENTSPACES_KEEP_GOING=0`: no stop is held back to keep going.
+#[tokio::test(flavor = "multi_thread")]
+async fn keep_going_off_holds_nothing_back() {
+    use agentspaces_harness::Env;
+    use agentspaces_harness::resident::{coord, join, keep, Resident, SessionRequest, Settings};
+    let base = Scratch::new("resident-keep-off");
+    let env = Env::of([("HOME", base.dir.to_str().unwrap()), ("USER", "off"), ("AGENTSPACES_PWS", "off"),
+                       ("AGENTSPACES_RESIDENT_LISTEN", "tcp://127.0.0.1:0")]);
+    let joined = join::join(&base.dir.join("h"), &env, Duration::from_secs(30)).await.unwrap();
+    let mut settings = Settings::new(base.dir.join("h"));
+    settings.keep_going = false;
+    let resident = Resident::new(joined.fleet.clone(), joined.group_name, joined.source, settings).unwrap();
+    let (author, _) = resident.register(SessionRequest { harness: "cli".into(), session_id: "a".into(), ..Default::default() })
+        .await.unwrap();
+    let (worker, _) = resident.register(SessionRequest { harness: "codex".into(), session_id: "w".into(), ..Default::default() })
+        .await.unwrap();
+    coord::publish(&resident, &author, coord::Publish { title: "Open work".into(), brief: Some("b".into()), ..Default::default() })
+        .await.unwrap();
+    assert!(keep::gate(&resident, &worker, false).await.is_none());
+    resident.close().await;
+    let _ = resident.fleet().close().await;
 }

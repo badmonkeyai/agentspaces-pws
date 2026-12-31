@@ -379,7 +379,93 @@ async function groupPicker(q, path) {
 }
 
 const pages = {
-  async "/"() {
+  // The command center (srad/developer-tools/pws-sfs-planner.md §3.11): the pulse, the work in progress per member,
+  // the locks held, the backlog and the spaces, each state with the evidence from §3.11.1 beside it.
+  async "/"({ q }) {
+    const { key, picker } = await groupPicker(q, "/");
+    if (!key) return [h("h1", {}, "Command"), h("p", { class: "muted" }, "No group yet. Found or join one on Groups.")];
+    const c = await api("groups/" + key + "/command");
+    const p = c.pulse;
+    const act = (label, body, title) => h("button", { type: "button", class: "quiet small", title,
+      on: { click: async (e) => {
+        e.target.disabled = true;
+        try {
+          if (body.award) await change("POST", "groups/" + key + "/inbox/" + body.award + "/release", {});
+          else await change("POST", "groups/" + key + "/command/order", body);
+          say(label + ": ordered; the holder's resident carries it out.");
+        } catch (err) { say(label + " failed: " + err.message); e.target.disabled = false; }
+      } } }, label);
+    const stateChip = (s) => h("span", { class: "pill cc-" + s.replace(/ /g, "-") }, s);
+    const name = (r) => (HARNESS_TITLE[r.harness] || r.harness || "") + " " + short(r.session || r.agent || r.holder || "");
+    const states = Object.entries(p.states || {}).map(([k, v]) => v + " " + k).join(" · ");
+    const pulse = h("div", { class: "stats" },
+      h("div", { class: "stat" }, h("b", {}, String(p.members)), h("small", {}, "members" + (states ? ": " + states : ""))),
+      h("div", { class: "stat" }, h("b", {}, String(p.locks)), h("small", {}, "locks" + (p.staleLocks ? ", " + p.staleLocks + " stale" : ""))),
+      h("div", { class: "stat" }, h("b", {}, String(p.backlog)), h("small", {}, "backlog")),
+      h("div", { class: "stat" + (p.stuck ? " warn" : "") }, h("b", {}, String(p.stuck)), h("small", {}, "stuck")));
+
+    const wip = c.wip.length ? h("ul", { class: "plain cc-wip" }, c.wip.map((m) => h("li", { class: "box" },
+      h("div", { class: "tile-head" }, stateChip(m.state), h("b", {}, name(m)),
+        h("span", { class: "muted small" }, m.repo ? " " + m.repo.split("/").slice(-1)[0] : ""),
+        h("span", { class: "spacer" }),
+        m.session && m.state !== "gone" ? act("Nudge", { action: "nudge", session: m.session }, "Its next Stop or prompt says to continue") : null,
+        m.offer ? act("Offer", { action: "offer", session: m.session, target: m.offer }, "Offer the top fitting backlog item at its next Stop") : null,
+        m.session ? act("Stop", { action: "stop", session: m.session }, "Keep going off for this session until its next prompt") : null),
+      h("div", { class: "small" }, m.evidence),
+      m.tasks.map((t) => h("div", { class: "small" }, "task ", h("b", {}, t.title), " · claim until " + new Date(t.claimExpires).toLocaleTimeString(),
+        t.progressAt ? [" · progress ", age(t.progressAt), t.note ? ": " + t.note : ""] : " · no progress yet")),
+      h("div", { class: "muted small" }, [
+        m.editing ? "editing " + m.editing.split("/").slice(-1)[0] : null,
+        m.lastTurn ? "last turn " + age(m.lastTurn) : null,
+        m.locks ? m.locks + " locks" + (m.staleLocks ? " (" + m.staleLocks + " stale)" : "") : null,
+        m.status ? "status " + m.status.state + (m.status.note ? ": " + m.status.note : "") : null].filter(Boolean).join(" · ")))))
+      : h("p", { class: "empty" }, "No member is live and nothing is claimed.");
+
+    const unlock = (l) => {
+      if (!l.session) return null;
+      if (l.kind === "file") return act("Release", { action: "unlock", session: l.session, target: l.id }, "Withdraw this reservation");
+      if (l.kind === "task" || l.kind === "review") return act("Release", { action: "unclaim", session: l.session, target: l.id }, "Release this claim");
+      if (l.kind === "award") return act("Release", { award: l.id }, "Release the award back to bidding");
+      return null;
+    };
+    const locks = c.locks.length ? table([["Kind"], ["What"], ["Holder"], ["Left"], ["State"], [""]],
+      c.locks.slice().sort((a, b) => (a.state === "stale" ? 0 : 1) - (b.state === "stale" ? 0 : 1)).map((l) => h("tr", {},
+        h("td", {}, h("span", { class: "chip" }, l.kind + (l.auto ? " auto" : ""))),
+        h("td", { class: "small clip", title: l.what }, l.what),
+        h("td", { class: "small" }, name(l)),
+        h("td", { class: "small" }, l.left || ""),
+        h("td", { class: "small" }, stateChip(l.state), " ", h("span", { class: "muted" }, l.why || l.evidence || "")),
+        h("td", {}, l.state === "stale" ? unlock(l) : null))))
+      : h("p", { class: "empty" }, "Nothing held.");
+
+    const kinds = [...new Set(c.backlog.map((b) => b.kind))];
+    const repos = [...new Set(c.backlog.map((b) => b.repo).filter(Boolean))];
+    const fk = q.get("kind") || "", fr = q.get("repo") || "";
+    const shown = c.backlog.filter((b) => (!fk || b.kind === fk) && (!fr || b.repo === fr));
+    const filter = (id, label, value, options) => h("label", { for: id }, label, h("select", { id,
+      on: { change: (e) => { const n = Object.fromEntries(q); if (e.target.value) n[id.slice(3)] = e.target.value; else delete n[id.slice(3)]; n.group = key; location.hash = link("/", n); } } },
+      h("option", { value: "" }, "all"), options.map((o) => h("option", { value: o, selected: o === value }, o.split("/").slice(-1)[0]))));
+    const backlog = [h("form", { class: "filters" }, filter("cc-kind", "Kind", fk, kinds), filter("cc-repo", "Repository", fr, repos)),
+      shown.length ? table([["Age"], ["Space"], ["Title"], ["State"]], shown.map((b) => h("tr", {},
+        h("td", { class: "small" }, b.age),
+        h("td", { class: "mono small" }, b.space),
+        h("td", { class: "small" }, b.title, b.kind === "request" ? h("span", { class: "muted" }, " (" + b.bids + " bids)") : null),
+        h("td", { class: "small" }, b.state === "stuck" ? [stateChip("stuck"), " ", h("span", { class: "muted" }, b.why)] : ""))))
+        : h("p", { class: "empty" }, "The backlog is empty.")];
+
+    const spaces = h("ul", { class: "plain" }, c.spaces.map((sp) => h("li", {},
+      h("a", { class: "space-name", href: link("/spaces", { group: key, space: sp.name }) }, sp.name), " ",
+      h("span", { class: "muted small" }, sp.entries + " entries" + (sp.claimed ? ", " + sp.claimed + " claimed" : "") + (sp.latest ? ", newest " : "")),
+      sp.latest ? h("span", { class: "muted small" }, age(sp.latest)) : null)));
+
+    return [h("h1", {}, "Command"), h("form", { class: "filters" }, picker), pulse,
+      h("h2", {}, "Work in progress"), wip,
+      h("h2", {}, "Locks held"), locks,
+      h("h2", {}, "Backlog"), backlog,
+      h("h2", {}, "Spaces"), spaces];
+  },
+
+  async "/home"() {
     const [s, groups] = await Promise.all([api("status"), api("groups")]);
     const home = groups.find((g) => g.name === "home") || groups[0];
     const snippet = home ? `agentspaces:
@@ -603,7 +689,7 @@ const pages = {
         b.approach ? h("div", { class: "muted small clip", title: b.approach }, b.approach) : null)))
         : h("span", { class: "muted small" }, t.state === "bidding" ? "no bids yet" : "")),
       h("td", { class: "when" }, age(t.at)))))
-      : h("p", { class: "empty" }, "No biddable tasks. Agents publish one with task_publish and bidding: true.");
+      : h("p", { class: "empty" }, "No requests. Issue one from the Inbox page, with agentspaces ask, or task_publish with bidding: true.");
 
     const live = a.live.length ? h("ol", { class: "feed" }, a.live.map((x) => h("li", {},
       h("span", { class: "chip" }, x.kind), h("span", { class: "feed-text" }, h("b", {}, who(null, x.harness)), ": ", x.text || (x.steps || []).join(" → ") || x.paths.join("  ")),
@@ -624,6 +710,15 @@ const pages = {
         h("span", { class: "muted small" }, age(e.at)))))
         : h("p", { class: "muted small" }, "Empty.")));
 
+    // The metrics space (srad/harness-task-bidding.md §3.5): the counts every tool posts, by source.
+    const metrics = (a.metrics || []).length ? table([["Source"], ["Metric"], ["Today", "num"], ["7 days", "num"]],
+      a.metrics.map((m) => h("tr", {},
+        h("td", { class: "small", title: m.source }, who(m.source)),
+        h("td", { class: "mono small" }, m.name),
+        h("td", { class: "num" }, String(m.today)),
+        h("td", { class: "num" }, String(m.week)))))
+      : h("p", { class: "empty" }, "No metrics yet. Tools post Metric records to the metrics space.");
+
     const reservations = a.reservations.length ? h("ul", { class: "plain" }, a.reservations.map((r) => h("li", {},
       h("div", { class: "mono small" }, r.resource), h("div", { class: "muted small" }, (r.purpose ? r.purpose + " · " : "") + who(r.by)
         + (r.expires ? " · until " + new Date(r.expires).toLocaleTimeString() : "")))))
@@ -639,12 +734,13 @@ const pages = {
         h("h2", {}, "Sessions"), sessions,
         h("h2", {}, "Tasks"), work(a.tasks, "No tasks. Agents publish them with task_publish.", false),
         h("h2", {}, "Review requests"), work(a.reviews, "No review requests.", true),
-        h("h2", {}, "Biddable tasks"), bids,
+        h("h2", {}, h("a", { href: link("/inbox", { group: key }) }, "Inbox")), bids,
         h("h2", {}, "Live work"), live),
       h("div", { class: "col" },
         h("h2", {}, "Spaces"), h("p", { class: "muted small" }, "Most recently written first. Open a space for all its entries."), spaces,
         h("h2", {}, "Reservations"), reservations,
-        h("h2", {}, "Notes"), notes))];
+        h("h2", {}, "Notes"), notes,
+        h("h2", {}, "Metrics"), metrics))];
   },
 
   async "/sessions"({ q }) {
@@ -678,6 +774,84 @@ const pages = {
         h("td", {}, h("details", {}, h("summary", {}, h("b", { title: n.writer }, who(n.writer, n.harness)), ": ", n.title), h("pre", {}, n.text))),
         h("td", {}, n.repo), h("td", {}, (n.tags || []).map((t) => h("span", { class: "chip" }, t)))))));
     return out;
+  },
+
+  // The group's inbox and outbox (srad/developer-tools/pws-inbox.md): issue a request to every harness, follow its
+  // bids, winner and review, and read the answer.
+  async "/inbox"({ q }) {
+    const { key, picker } = await groupPicker(q, "/inbox");
+    if (!key) return [h("h1", {}, "Inbox"), h("p", { class: "muted" }, "No group yet.")];
+    const { requests } = await api("groups/" + key + "/inbox");
+    const field = (id, label, el) => h("label", { for: id }, label, el);
+    const title = h("input", { id: "req-title", required: true, maxlength: 200 });
+    const brief = h("textarea", { id: "req-brief", rows: 4 });
+    const acceptance = h("textarea", { id: "req-acceptance", rows: 2, required: true });
+    const kind = h("select", { id: "req-kind" }, h("option", { value: "answer" }, "An answer or report"),
+      h("option", { value: "change" }, "A change in a repository"));
+    const repo = h("input", { id: "req-repo", placeholder: "git@github.com:acme/app.git" });
+    const window_ = h("input", { id: "req-window", type: "number", min: 1, max: 60, value: 10 });
+    const form = h("form", { class: "request-form", on: { submit: async (e) => {
+      e.preventDefault();
+      try {
+        const made = await change("POST", "groups/" + key + "/inbox", { title: title.value, brief: brief.value,
+          acceptance: acceptance.value, kind: kind.value, repo: repo.value, windowMinutes: Number(window_.value) });
+        say("Issued \u201c" + made.title + "\u201d: bids close at " + new Date(made.closes).toLocaleTimeString() + ".");
+        render();
+      } catch (err) { say(err.message); }
+    } } },
+      field("req-title", "Title", title), field("req-brief", "Brief", brief),
+      field("req-acceptance", "Acceptance criteria", acceptance),
+      h("div", { class: "row" }, field("req-kind", "Kind", kind), field("req-repo", "Repository", repo),
+        field("req-window", "Bidding window, minutes", window_)),
+      h("button", { type: "submit" }, "Issue to the group"));
+    const answer = (a) => a ? h("div", { class: "answer" },
+      a.text ? h("pre", { class: "answer-text" }, a.text) : null,
+      (a.artifacts || []).length ? h("div", { class: "small" }, "Artifacts: ", a.artifacts.map((r) => h("code", { title: r }, short(r))))
+        : null,
+      (a.commits || []).length ? h("div", { class: "small" }, "Commits: ", a.commits.join(", ")) : null,
+      a.decidedBy ? h("div", { class: "muted small" }, "Decided by " + a.decidedBy + (a.verdict ? ": " + a.verdict : ""))
+        : a.reviewer ? h("div", { class: "muted small" }, "Reviewed by " + who(a.reviewer) + (a.verdict ? ": " + a.verdict : "")) : null)
+      : null;
+    // The owner's actions (srad/developer-tools/pws-inbox.md §3.8): each writes an order, which a resident carries out.
+    const ACTION_TITLE = { extend: "Extend", cancel: "Cancel", release: "Release", reopen: "Reopen", accept: "Accept", reject: "Reject" };
+    const act = async (r, action) => {
+      const body = {};
+      if (action === "extend" || action === "reopen") {
+        const minutes = prompt("Bidding window, minutes (1 to 60)", "10");
+        if (minutes === null) return;
+        body.minutes = Number(minutes);
+      } else if (action !== "accept") {
+        const reason = prompt("Reason (optional)", "");
+        if (reason === null) return;
+        body.reason = reason;
+      }
+      try {
+        await change("POST", "groups/" + key + "/inbox/" + encodeURIComponent(r.id) + "/" + action, body);
+        say(ACTION_TITLE[action] + " sent. A resident carries it out in a few seconds.");
+        render();
+      } catch (err) { say(err.message); }
+    };
+    const actions = (r) => (r.orders || []).length
+      ? h("div", { class: "muted small" }, r.orders.map((o) => o.action + " asked by " + o.from + ", waiting for a resident").join("; "))
+      : (r.actions || []).length ? h("div", { class: "request-actions" }, r.actions.map((a) =>
+        h("button", { type: "button", class: "quiet", on: { click: () => act(r, a) } }, ACTION_TITLE[a] || a))) : null;
+    const card = (r) => h("article", { class: "box request" },
+      h("div", { class: "tile-head" }, statusChip(r.state, ""), h("strong", {}, r.title), h("span", { class: "spacer" }),
+        h("span", { class: "muted small" }, age(r.at))),
+      h("div", { class: "muted small" }, [r.kind, r.from ? "from " + r.from : "", r.repo,
+        r.state === "bidding" ? "bids close " + new Date(r.closes).toLocaleTimeString() : "",
+        r.round && r.round !== "1" ? "round " + r.round : "", r.reopens ? "reopens " + short(r.reopens) : "",
+        r.winner ? "winner " + who(r.winner) : ""].filter(Boolean).join(" · ")),
+      (r.bids || []).length ? h("ul", { class: "plain" }, r.bids.map((b) => h("li", { class: "small" },
+        h("b", {}, HARNESS_TITLE[b.harness] || b.harness || "a session"), ": " + b.confidence + "% sure, " + b.estimate + " min",
+        b.approach ? h("span", { class: "muted" }, " · " + b.approach) : null))) : null,
+      answer(r.answer), actions(r));
+    return [h("h1", {}, "Inbox"),
+      h("p", { class: "lede" }, "Requests to every harness in this group. They bid, the best bid does the work, a reviewer of another harness checks it, and the answer comes back here."),
+      h("form", { class: "filters" }, picker),
+      form,
+      h("h2", {}, "Requests"),
+      requests.length ? requests.map(card) : h("p", { class: "empty" }, "No requests yet.")];
   },
 
   async "/files"({ q }) {
@@ -863,7 +1037,7 @@ const pages = {
 let live = false;
 let pending = null;
 let source = null;
-const LIVE_PAGES = new Set(["/", "/activity", "/groups", "/spaces", "/sessions", "/files", "/peers", "/access", "/log"]);
+const LIVE_PAGES = new Set(["/", "/home", "/activity", "/inbox", "/groups", "/spaces", "/sessions", "/files", "/peers", "/access", "/log"]);
 function quiet() {
   const typing = document.activeElement && document.activeElement !== main && main.contains(document.activeElement);
   return !document.hidden && !typing && !document.querySelector("details[open]");
@@ -899,10 +1073,12 @@ async function render() {
     if (mine !== generation) return;
     main.replaceChildren(...[content].flat(2).filter(Boolean));
     document.getElementById("signout").hidden = path === "/signin";
-    document.title = (path === "/" ? "Home" : path.slice(1).replace(/^./, (c) => c.toUpperCase())) + " · AgentSpaces PWS";
+    document.title = (path === "/" ? "Command" : path.slice(1).replace(/^./, (c) => c.toUpperCase())) + " · AgentSpaces PWS";
     if (LIVE_PAGES.has(path)) {
       connect();
-      timer = setInterval(() => { if (!live && quiet()) refresh(); }, 5000);
+      // The command center's states age with the clock (quiet, stale, stuck), so it redraws every 30 s even when live.
+      let tick = 0;
+      timer = setInterval(() => { tick++; if ((!live || (path === "/" && tick % 6 === 0)) && quiet()) refresh(); }, 5000);
     }
   } catch (err) {
     if (mine === generation && err.message !== "signed out") main.replaceChildren(h("h1", {}, "Something went wrong"), h("p", { class: "muted" }, err.message));

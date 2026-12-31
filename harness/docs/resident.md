@@ -22,9 +22,42 @@ Only one resident runs per home. A second exits at once.
 
 Build/install the shared command from the PWS repository root with `cargo install --locked --path harness/rust`. Replacing the executable leaves an existing resident process on its old code. If `session_context` is unknown or native context/Stop/checkpoint routes are missing, inspect `$AGENTSPACES_HOME/resident.json` and the running process.
 
-Stop that specific resident through its service manager, or with Ctrl-C if you launched it in the foreground. For a background process, send SIGTERM to the PID you verified in `resident.json`; avoid broad process-name kills. Then start `agentspaces resident` again or let a client hook/MCP call autostart it. `agentspaces status` confirms the group and registered sessions. Reopen/retry client sessions so their hooks register against the upgraded resident.
+Stop that specific resident through its service manager, or with Ctrl-C if you launched it in the foreground. For a background process, send SIGTERM to the PID you verified in `resident.json`; avoid broad process-name kills. Then start `agentspaces resident` again or let a client hook/MCP call autostart it. `agentspaces status` confirms the group and registered sessions.
 
 This is the Rust resident, separate from the Java PWS service. A PWS restart alone does not load a new Rust binary. See [native package upgrade order](plugins.md#antigravity-cli) before replacing a binary whose receipt owns an older native package.
+
+### Upgrading while sessions work
+
+Restart one holder at a time, so the group always holds what its sessions are working on:
+
+1. The PWS first. While it restarts, the resident keeps every space on disk and in memory, and its sessions go on
+   working. Wait until the PWS answers and the resident has rejoined (`agentspaces status`) before the next step.
+2. Then the resident. The PWS keeps the spaces while the resident is down. On a machine with several residents
+   (other users' homes), restart them one after another, never two at once.
+
+What carries a session across the resident's restart:
+
+- **The bridge waits.** A model's MCP call made while no resident listens is tried again with a short backoff for
+  up to `AGENTSPACES_BRIDGE_WAIT` (30 s) before the bridge answers it with an error. A hook does not wait: it carries
+  on without context, and the next hook finds the resident.
+- **The session comes back at its first call.** The resident tells each Claude Code, Codex or Grok bridge which
+  session it credited the bridge's calls to (the `x-agentspaces-session` header). A restarted resident that has not
+  seen the session's hooks yet registers that session from the bridge's headers, under the same agent as before.
+  Antigravity's bridge serves every conversation of its process, so the resident never registers a session from it;
+  its conversations come back at their next hook.
+- **Claims are readopted.** The resident keeps the tasks its sessions hold in `claims.json`. A restarted resident
+  certifies each claim's agent again under the same name and finds its take, so the session's next `task_update`
+  finds the task still held and can complete or fail it. A take it does not find yet stays remembered until it
+  lapses, and the session's own call looks for it again.
+- **A readopted claim is not renewed.** The agent's key is new after a restart, and a renewal must be signed by a
+  key whose certificate covers the claim's first stamp. So the claim lapses at the expiry it had (at most 15 minutes
+  after its last renewal). A `task_update` progress after the restart still writes the progress, answers
+  `"renewed": false` and says when the claim lapses: finish the task before then, or claim it again once it lapses.
+  Restart the resident when few claims are near their expiry.
+
+A restarted resident does not wait for its copy of the spaces to catch up with the PWS before `reserve` or
+`space_create`: the durable copy it restores before it serves holds the reservations and spaces of a short restart.
+It checks again once the Rust space library can say when a copy has caught up.
 
 ## Which group it joins
 
@@ -79,6 +112,9 @@ All of these live in its home, `$AGENTSPACES_HOME` (default `~/.agentspaces`):
   join credential `agentspaces join-request` was given; the resident presents it when it joins that
   group.
 - `live.json`: the live switch, after `agentspaces live on` or `off`.
+- `claims.json`: the tasks and requests its sessions hold (the task, its space, the session's agent, and when the
+  claim lapses), owner-only, rewritten at each claim, renewal and finish. A restarted resident readopts them (see
+  [Upgrading while sessions work](#upgrading-while-sessions-work)).
 - `spaces/<group id>/<space>.state`: the durable copy of the spaces the resident holds (the harness
   spaces, `data`, and the group's created spaces), owner-only. A restarted resident brings them back
   before any session registers, so what its sessions wrote survives a restart even when nobody else is
@@ -103,6 +139,8 @@ All of these live in its home, `$AGENTSPACES_HOME` (default `~/.agentspaces`):
 | `AGENTSPACES_CACHE_TTL` | `60` | minutes a cached copy lives (1 to 1,440); caching the same content again renews it |
 | `AGENTSPACES_CACHE_MAX` | `1048576` | the largest file or derived text cached, in bytes; larger text than 16,384 characters goes to the content swarm |
 | `AGENTSPACES_DURABLE` | on | `0` turns the durable copy of the spaces (`spaces/`) off |
+| `AGENTSPACES_KEEP_GOING` | on | `0` turns the keep-going `Stop` gate off: a stop that holds no task is not offered open work, and an unfinished claim is not continued |
+| `AGENTSPACES_BRIDGE_WAIT` | `30s` | how long the MCP bridge tries a message again while no resident answers (a restart) before it answers an error; at most `10m` |
 | `AGENTSPACES_AUTOSTART` | `1` | `0` stops hooks and the MCP bridge from starting a resident (they try at most every 30 s) |
 | `AGENTSPACES_CACHE` | enabled | `0` disables resident cache storage independently of live reporting |
 | `AGENTSPACES_CACHE_TTL` | `60` | default cache lifetime in minutes |

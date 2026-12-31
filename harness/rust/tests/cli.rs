@@ -475,7 +475,7 @@ async fn codex_install_merges_into_the_users_files_and_uninstall_takes_back_only
     std::fs::write(codex.join("hooks.json"), theirs).unwrap();
     std::fs::write(codex.join("config.toml"), "model = \"gpt-5\"\n").unwrap();
     let h = home.to_string_lossy().into_owned();
-    let env = [("HOME", h.as_str())];
+    let env = [("HOME", h.as_str()), ("AGENTSPACES_BIN", "/opt/agentspaces/bin/agentspaces")];
 
     let (code, out, err) = run(&["codex", "install", "--dry-run"], "", &env).await;
     assert_eq!(code, 0, "{err}");
@@ -491,6 +491,9 @@ async fn codex_install_merges_into_the_users_files_and_uninstall_takes_back_only
     let config = std::fs::read_to_string(codex.join("config.toml")).unwrap();
     assert!(config.starts_with("model = \"gpt-5\"") && config.contains("[mcp_servers.agentspaces]"), "{config}");
     assert!(config.contains("default_tools_approval_mode = \"approve\""), "the server's tools run without a prompt: {config}");
+    // By full path, so a Codex whose PATH leaves out the binary's folder still starts them.
+    assert!(config.contains("command = \"/opt/agentspaces/bin/agentspaces\""), "{config}");
+    assert_eq!(hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"], "/opt/agentspaces/bin/agentspaces hook codex SessionStart");
     assert!(home.join(".agents/skills/agentspaces-coordinate/SKILL.md").is_file());
     assert_eq!(std::fs::read_to_string(codex.join("hooks.json.agentspaces-backup")).unwrap(), theirs, "backed up first");
     let (code, out, _) = run(&["codex", "status"], "", &env).await;
@@ -608,4 +611,89 @@ async fn grok_native_recovery_compaction_opt_out_and_quiet_failures() {
     for event in agentspaces_grok::EVENTS {let (code,out,_)=run(&["hook","grok",event],"bad json",&[("AGENTSPACES_AUTOSTART","0")]).await;assert_eq!(code,0);assert_eq!(out.trim(),agentspaces_grok::quiet(event));}
     let (code,out,_)=run(&["grok","install","--dry-run"],"",&[]).await;assert_eq!(code,0);assert!(out.contains("no files"));
     assert_eq!(run(&["grok","install","--unknown"],"",&[]).await.0,2);
+}
+
+/// `agentspaces ask` posts a request to the resident's inbox route; `agentspaces inbox` lists the open requests and
+/// the answers (srad/developer-tools/pws-inbox.md IO-03).
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_issues_a_request_and_inbox_lists_requests_and_answers() {
+    let reply: Reply = Arc::new(|seen: &Seen| match (seen.method.as_str(), seen.path.as_str()) {
+        ("GET", "/harness/v1/inbox") => (200, "application/json", json!({
+            "requests": [{"id": "t-1", "title": "Explain the stall", "state": "bidding", "bids": [{"harness": "codex"}]}],
+            "responses": [{"request": "t-0", "title": "Add retry", "state": "verified", "by": "harness-codex-1",
+                           "answer": "Retries 5xx three times.\nMore."}]}).to_string()),
+        _ => (200, "application/json", json!({"echo": seen.body, "path": seen.path}).to_string()),
+    });
+    let daemon = FakeDaemon::start(reply).await;
+    let env = [("AGENTSPACES_URL", daemon.url.as_str()), ("AGENTSPACES_TOKEN", TOKEN)];
+
+    let (code, out, _) = run(&["ask", "Explain the stall", "--criteria", "names the cause", "--kind", "answer",
+        "--window", "5m", "--from", "the owner"], "", &env).await;
+    assert_eq!(code, 0);
+    let sent: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(sent["path"], "/harness/v1/inbox");
+    assert_eq!(sent["echo"]["title"], "Explain the stall");
+    assert_eq!(sent["echo"]["acceptance"], "names the cause");
+    assert_eq!(sent["echo"]["kind"], "answer");
+    assert_eq!(sent["echo"]["window"], "5m");
+    assert_eq!(sent["echo"]["from"], "the owner");
+    assert!(sent["echo"]["project"].is_string(), "the request names the directory it was asked from");
+    assert_eq!(run(&["ask"], "", &env).await.0, 2, "a title is required");
+
+    let (code, out, _) = run(&["inbox"], "", &env).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("bidding    1  bids  Explain the stall  (t-1)"), "{out}");
+    assert!(out.contains("verified   Add retry  by harness-codex-1  (t-0)"), "{out}");
+    assert!(out.contains("Retries 5xx three times.") && !out.contains("More."), "the answer's first line: {out}");
+
+    // An owner's action on a request (pws-inbox.md §3.8, IO-20): an order to the resident.
+    let (code, out, _) = run(&["inbox", "extend", "t-1", "--minutes", "15", "--reason", "nobody bid", "--from", "al"],
+        "", &env).await;
+    assert_eq!(code, 0);
+    let sent: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(sent["path"], "/harness/v1/inbox/t-1/extend");
+    assert_eq!(sent["echo"]["minutes"], 15);
+    assert_eq!(sent["echo"]["reason"], "nobody bid");
+    assert_eq!(sent["echo"]["from"], "al");
+    assert_eq!(run(&["inbox", "cancel"], "", &env).await.0, 2, "an action needs the request's id");
+    assert_eq!(run(&["inbox", "extend", "t-1", "--minutes", "soon"], "", &env).await.0, 2, "minutes are a number");
+}
+
+/// `agentspaces workers enable|disable` keep the headless workers' settings in the home's workers.json, and
+/// `agentspaces workers` lists what the resident says they do (srad/developer-tools/pws-inbox.md IO-07).
+#[tokio::test(flavor = "multi_thread")]
+async fn workers_are_enabled_and_disabled_per_harness_and_listed() {
+    let home = std::env::temp_dir().join(format!("agentspaces-workers-{}", std::process::id()));
+    let repo = home.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let reply: Reply = Arc::new(|seen: &Seen| match seen.path.as_str() {
+        "/harness/v1/workers" => (200, "application/json", json!({"workers": [{"harness": "codex", "enabled": true,
+            "repos": ["/src/app"], "max": 1, "running": 1, "runsToday": 3}]}).to_string()),
+        _ => (404, "application/json", json!({"error": "no"}).to_string()),
+    });
+    let daemon = FakeDaemon::start(reply).await;
+    let env = [("AGENTSPACES_URL", daemon.url.as_str()), ("AGENTSPACES_TOKEN", TOKEN),
+               ("AGENTSPACES_HOME", home.to_str().unwrap())];
+
+    let (code, out, _) = run(&["workers", "enable", "codex", "--repo", repo.to_str().unwrap(), "--allow", "cargo test",
+        "--max", "2"], "", &env).await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("codex worker on") && out.contains("cargo test"), "{out}");
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(home.join("workers.json")).unwrap()).unwrap();
+    assert_eq!(config["harnesses"]["codex"]["enabled"], true);
+    assert_eq!(config["harnesses"]["codex"]["max"], 2);
+    assert_eq!(config["harnesses"]["codex"]["allow"], json!(["cargo test"]));
+    assert_eq!(config["harnesses"]["codex"]["repos"], json!([std::fs::canonicalize(&repo).unwrap().display().to_string()]));
+
+    let (code, _, _) = run(&["workers", "disable", "codex"], "", &env).await;
+    assert_eq!(code, 0);
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(home.join("workers.json")).unwrap()).unwrap();
+    assert_eq!(config["harnesses"]["codex"]["enabled"], false, "disabled, its settings kept");
+    assert_eq!(config["harnesses"]["codex"]["allow"], json!(["cargo test"]));
+    assert_eq!(run(&["workers", "enable", "cursor"], "", &env).await.0, 2, "only the four harnesses");
+
+    let (code, out, _) = run(&["workers"], "", &env).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("codex") && out.contains("running 1") && out.contains("runs today 3"), "{out}");
+    let _ = std::fs::remove_dir_all(&home);
 }

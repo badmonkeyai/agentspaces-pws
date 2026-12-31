@@ -91,6 +91,11 @@ when the two disagree, treat the entry as suspect and tell the user.
   own session never does. The task reads completed, unverified, until the verdict: `approve` verifies
   it, `changes` sends it back to the winner, and `reject` fails the work and returns the task to
   bidding for one more window.
+- **Biddable tasks are the group's inbox.** People and tools issue them as requests (the PWS Inbox page,
+  `agentspaces ask`), and the answer goes back to the group's outbox. When you finish one, the resident
+  writes your `task_update completed` note as the request's answer, so make that note the answer itself:
+  what you found, or what you changed and how it meets the criteria, never a status line. Put a longer
+  answer in an artifact (`publish_content`) and name its root. `outbox_read` shows the answers.
 - **Check `task_inbox`** for the results of tasks you published, and review them before relying on
   them (the `agentspaces-review` skill).
 

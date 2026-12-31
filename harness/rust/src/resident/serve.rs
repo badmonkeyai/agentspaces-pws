@@ -58,6 +58,9 @@ pub fn settings_from(env: &Env) -> Result<Settings, String> {
     if let Some(max) = env.non_blank("AGENTSPACES_CACHE_MAX") {
         settings.cache_max = max.parse().map_err(|_| format!("AGENTSPACES_CACHE_MAX is bytes, not {max}"))?;
     }
+    if let Some(keep) = env.non_blank("AGENTSPACES_KEEP_GOING") {
+        settings.keep_going = !matches!(keep.to_lowercase().as_str(), "0" | "off" | "false");
+    }
     if let Some(patterns) = env.non_blank("AGENTSPACES_REDACT") {
         settings.redact_patterns = patterns.split('\n').map(str::to_string).collect();
     }
@@ -136,6 +139,12 @@ async fn serve(env: &Env) -> Result<(), String> {
     resident.hold_spaces().await;
     if restored > 0 {
         tracing::info!(spaces = restored, "spaces restored from their durable copies");
+    }
+    // The takes the sessions held before a restart, kept on disk: readopted and renewed when near their lapse
+    // (PSP-HD-05), before any session calls again.
+    let readopted = resident.readopt_claims().await;
+    if readopted > 0 {
+        tracing::info!(claims = readopted, "claims readopted after the start");
     }
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let address = home.join(ADDRESS_FILE);

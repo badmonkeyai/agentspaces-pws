@@ -84,6 +84,25 @@ impl DaemonEndpoint {
     }
 }
 
+/// The command an installer writes into a client's MCP config and hooks: `AGENTSPACES_BIN`, else this binary's
+/// own path, else the bare name. A full path, because a client started from the Dock or an editor often runs with
+/// a PATH that leaves out `~/.cargo/bin` (Codex in VS Code: `/usr/bin:/bin:/usr/sbin:/sbin`), and a bare name
+/// then fails to start, silently.
+pub fn binary(env: &Env) -> String {
+    env.non_blank("AGENTSPACES_BIN")
+        .or_else(|| std::env::current_exe().ok().and_then(|p| p.into_os_string().into_string().ok()))
+        .unwrap_or_else(|| "agentspaces".into())
+}
+
+/// A word as a POSIX shell reads it back: as it is when it holds only safe characters, else single-quoted.
+pub fn shell_word(word: &str) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@,=%".contains(c)) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 /// The daemon's home: `AGENTSPACES_HOME` or `~/.agentspaces`.
 pub fn home(env: &Env) -> PathBuf {
     match env.get("AGENTSPACES_HOME") {

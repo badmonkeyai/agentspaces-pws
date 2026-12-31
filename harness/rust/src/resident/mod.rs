@@ -42,11 +42,17 @@ pub mod checkpoint;
 pub mod reviews;
 pub mod usage;
 pub mod join;
+pub mod keep;
 pub mod live;
 pub mod logfile;
 pub mod mcp;
+pub mod metrics;
 pub mod notes;
+pub mod orders;
+pub mod outbox;
+pub mod workers;
 pub mod serve;
+pub mod status;
 pub mod store;
 pub mod support;
 
@@ -114,11 +120,18 @@ pub struct Spaces {
     pub checkpoints: String,
     /// Review requests and their verdicts.
     pub reviews: String,
-    /// Biddable tasks and their bids (srad/harness-task-bidding.md).
-    pub bids: String,
+    /// The group's inbox: requests to the group, which the harnesses bid on, and their bids
+    /// (srad/developer-tools/pws-inbox.md; `harness-bids` before 2026-12-30).
+    pub inbox: String,
+    /// One answer per request (`Response`), which the resident writes at completion and at the verdict.
+    pub outbox: String,
+    /// The counts every tool posts, as `Metric` records, and every reader reads (srad/harness-task-bidding.md §3.5).
+    pub metrics: String,
     /// The open space every client of the group shares data in: the Groovy console's recipes and notebooks,
     /// other clients, and the coding sessions.
     pub data: String,
+    /// One `Status` per member on the group's active mission (srad/developer-tools/pws-sfs-planner.md §3.3).
+    pub status: String,
 }
 
 impl Default for Spaces {
@@ -132,8 +145,11 @@ impl Default for Spaces {
             spaces: "harness-spaces".into(),
             checkpoints: "harness-checkpoints".into(),
             reviews: "harness-reviews".into(),
-            bids: "harness-bids".into(),
+            inbox: "inbox".into(),
+            outbox: "outbox".into(),
+            metrics: "metrics".into(),
             data: "data".into(),
+            status: "status".into(),
         }
     }
 }
@@ -143,7 +159,7 @@ impl Spaces {
     pub fn all(&self) -> Vec<String> {
         vec![self.notes.clone(), self.tasks.clone(), self.reservations.clone(), self.presence.clone(),
              self.live.clone(), self.spaces.clone(), self.checkpoints.clone(), self.reviews.clone(),
-             self.data.clone(), self.bids.clone()]
+             self.data.clone(), self.inbox.clone(), self.outbox.clone(), self.metrics.clone(), self.status.clone()]
     }
 }
 
@@ -167,6 +183,17 @@ pub struct Settings {
     pub bid_settle: Duration,
     /// How long a bid task's review is left to other harnesses before a session of the winner's harness may take it.
     pub bid_review_grace: Duration,
+    /// The claim a bid task's winner gets: a winner that never reports (`task_update`) within it loses the task to the
+    /// next bid (srad/harness-task-bidding.md TB-07). The claim lease of `task_claim` by default; a test shortens it.
+    pub bid_claim_lease: Duration,
+    /// How long a headless worker's bid run, work run and review run may take before the resident stops it.
+    pub worker_bid_timeout: Duration,
+    pub worker_work_timeout: Duration,
+    pub worker_review_timeout: Duration,
+    /// How long a review request waits for a live session before a headless worker of another harness takes it.
+    pub worker_review_delay: Duration,
+    /// How often a work run's claim is renewed with a progress report.
+    pub worker_progress_every: Duration,
     pub tick: Duration,
     pub note_ttl: Duration,
     pub note_max_ttl: Duration,
@@ -190,6 +217,8 @@ pub struct Settings {
     pub cache_max: u64,
     /// The durable copy of the spaces (srad/durable-spaces.md section 3.3): on unless `AGENTSPACES_DURABLE=0`.
     pub durable: bool,
+    /// Keep going at `Stop` (srad/developer-tools/pws-sfs-planner.md §3.5.2): on unless `AGENTSPACES_KEEP_GOING=0`.
+    pub keep_going: bool,
 }
 
 impl Settings {
@@ -208,6 +237,12 @@ impl Settings {
             review_grace: Duration::from_secs(60),
             bid_settle: Duration::from_secs(30),
             bid_review_grace: Duration::from_secs(30 * 60),
+            bid_claim_lease: coord::CLAIM_LEASE,
+            worker_bid_timeout: Duration::from_secs(5 * 60),
+            worker_work_timeout: Duration::from_secs(30 * 60),
+            worker_review_timeout: Duration::from_secs(5 * 60),
+            worker_review_delay: Duration::from_secs(60),
+            worker_progress_every: Duration::from_secs(5 * 60),
             tick: Duration::from_secs(5),
             note_ttl: Duration::from_secs(30 * 86_400),
             note_max_ttl: Duration::from_secs(365 * 86_400),
@@ -224,6 +259,7 @@ impl Settings {
             cache_ttl: Duration::from_secs(60 * 60),
             cache_max: 1024 * 1024,
             durable: true,
+            keep_going: true,
         }
     }
 
@@ -341,6 +377,8 @@ pub struct Snapshot {
     pub cwd: Option<String>,
     pub registered: i64,
     pub last_heartbeat: i64,
+    /// What the session says it can do; a headless worker's run says `worker-run` (srad/developer-tools/pws-inbox.md).
+    pub capabilities: Vec<String>,
 }
 
 impl Snapshot {
@@ -384,6 +422,7 @@ impl Session {
             cwd: self.presence.cwd.clone(),
             registered: self.registered,
             last_heartbeat: self.last_heartbeat,
+            capabilities: self.presence.capabilities.clone(),
         }
     }
 }
@@ -404,33 +443,66 @@ struct State {
     vectors: HashMap<String, Vec<f64>>,
     /// The results and verdicts an inbox read showed, by id, with when to forget each (`<home>/seen.json`).
     seen: HashMap<String, i64>,
-    /// The awards this resident tried, by (task entry, session): one take per bid, so a task whose winner let its
-    /// claim lapse goes to the next bidder (srad/harness-task-bidding.md TB-07).
-    bid_attempts: HashSet<(String, String)>,
+    /// The awards this resident tried, by (task entry, session), and how each ended: a bid that won never takes the
+    /// task again, and one that lost takes it again once the task is free (its winner let its claim lapse), so the task
+    /// goes to the next bid (srad/harness-task-bidding.md TB-07).
+    bid_attempts: HashMap<(String, String), BidAttempt>,
     /// The bids each session won and has not been told of yet, for its next prompt.
     bids_won: Vec<(String, String, String)>,
     /// What each agent read through its tools, by day (epoch day) then agent then tool: counts only, never what was
     /// read (srad/harness-task-bidding.md §3.5). Kept in `<home>/usage-reads.json`.
     reads: BTreeMap<i64, BTreeMap<String, BTreeMap<String, u64>>>,
     reads_dirty: bool,
+    /// The read counts posted to the metrics space, by (day, agent, tool): the count and its entry, which the next
+    /// post of a larger count cancels.
+    reads_posted: HashMap<(i64, String, String), (u64, EntryId)>,
+    /// The headless worker runs going now, by harness, and the (harness, entry, run kind) each worker already tried.
+    worker_running: HashMap<String, usize>,
+    worker_tried: HashSet<(String, String, String)>,
     /// The claims a session reported on (a `task_update`), and those the `Stop` gate already asked about.
     claims_reported: HashSet<(String, String)>,
     claims_asked: HashSet<(String, String)>,
+    /// The tasks an owner's order released (srad/developer-tools/pws-inbox.md §3.8), by id: the session that held
+    /// it, when its claim lapses, and why. Until then the session's renewals and finish are refused.
+    released: HashMap<String, (String, i64, String)>,
+    /// The stop signal of each headless work run, by the task it works on, which an owner's cancel or release fires.
+    worker_stops: HashMap<String, std::sync::Arc<tokio::sync::Notify>>,
+    /// Each session's keep-going state at `Stop` (srad/developer-tools/pws-sfs-planner.md §3.5.2), and the owner's
+    /// nudge, offer and stop for it (§3.11).
+    keep: HashMap<String, keep::Keep>,
     closed: bool,
+}
+
+/// How a bid's take of a biddable task went (srad/harness-task-bidding.md §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BidAttempt {
+    InFlight,
+    /// Lost at this instant (epoch milliseconds): it may take the task again once the task is free.
+    Lost(i64),
+    Won,
 }
 
 /// The file that keeps which results and verdicts an inbox read showed, across restarts.
 const SEEN_FILE: &str = "seen.json";
 /// The file that keeps the per-agent read counts across restarts.
 const READS_FILE: &str = "usage-reads.json";
+/// The file that keeps the claims the sessions hold across restarts (PSP-HD-05).
+pub const CLAIMS_FILE: &str = "claims.json";
 /// How many days of read counts are kept.
-const READS_DAYS: i64 = 30;
+pub(crate) const READS_DAYS: i64 = 30;
 /// The tools whose calls count as reads of what the group holds.
-pub const READ_TOOLS: [&str; 12] = ["space_search", "space_get", "task_list", "task_inbox", "review_list", "cache_get",
-    "file_history", "list_content", "describe_content", "read_content", "fetch_content", "data_read"];
+pub const READ_TOOLS: [&str; 13] = ["space_search", "space_get", "task_list", "task_inbox", "review_list", "cache_get",
+    "file_history", "list_content", "describe_content", "read_content", "fetch_content", "data_read", "outbox_read"];
 
 fn read_seen(file: &std::path::Path) -> HashMap<String, i64> {
     std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// The claims kept on disk that have not lapsed yet.
+fn read_claims(file: &std::path::Path) -> Vec<coord::Claim> {
+    let now = now_millis();
+    let all: Vec<coord::Claim> = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    all.into_iter().filter(|c| c.expires > now).collect()
 }
 
 impl State {
@@ -459,6 +531,8 @@ pub struct Resident {
     pub(crate) trees: files::Trees,
     // The persistent data trees over the content swarm, and their durable node store, started with the swarm.
     pdt: Mutex<Option<(String, agentspaces_pdt::Pdt, std::sync::Arc<agentspaces_pdt::FileNodes>)>>,
+    // Each session's `Status` entry and what it said itself ([`status`]); one write at a time.
+    statuses: Mutex<HashMap<String, status::Held>>,
 }
 
 /// Why a session's agent went away.
@@ -491,6 +565,7 @@ impl Resident {
             seen: read_seen(&settings.home.join(SEEN_FILE)),
             reads: std::fs::read_to_string(settings.home.join(READS_FILE)).ok()
                 .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+            claims: read_claims(&settings.home.join(CLAIMS_FILE)),
             ..State::default()
         };
         Ok(Resident {
@@ -505,6 +580,7 @@ impl Resident {
             store: store::Store::default(),
             trees: files::Trees::default(),
             pdt: Mutex::new(None),
+            statuses: Mutex::new(HashMap::new()),
         })
     }
 
@@ -532,11 +608,85 @@ impl Resident {
         self.fleet().space(name)
     }
 
-    /// Remembers a task a session claimed (replacing an earlier record of it).
-    pub async fn remember_claim(&self, claim: coord::Claim) {
+    /// Remembers a task a session claimed (replacing an earlier record of it), on disk too.
+    pub async fn remember_claim(&self, mut claim: coord::Claim) {
         let mut state = self.state.lock().await;
+        if claim.agent.is_empty()
+            && let Some(at) = state.find(&claim.session)
+        {
+            claim.agent = state.sessions[at].bound.identity().local_name().to_string();
+        }
+        if claim.space.is_empty() {
+            claim.space = self.settings.spaces.tasks.clone();
+        }
         state.claims.retain(|c| !(c.session == claim.session && c.id == claim.id));
         state.claims.push(claim);
+        self.save_claims(&mut state);
+    }
+
+    /// Writes the claims the sessions hold to `<home>/claims.json`, dropping the lapsed ones.
+    fn save_claims(&self, state: &mut State) {
+        let now = now_millis();
+        state.claims.retain(|c| c.expires > now);
+        let file = self.settings.home.join(CLAIMS_FILE);
+        let tmp = file.with_extension("json.tmp");
+        let text = serde_json::to_string(&state.claims).unwrap_or_else(|_| "[]".into());
+        let write = || -> std::io::Result<()> {
+            use std::io::Write as _;
+            let _ = std::fs::remove_file(&tmp);
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&tmp)?.write_all(text.as_bytes())?;
+            std::fs::rename(&tmp, &file)
+        };
+        if let Err(e) = write() {
+            tracing::warn!("cannot write {}: {e}", file.display());
+        }
+    }
+
+    /// Readopts the claims kept on disk after a start (PSP-HD-05): each take is held by its session's agent
+    /// (`<peer>/<agent>`), which this peer certifies again under the same name, so the take is still this peer's
+    /// and its session completes or fails it as before. Answers how many takes were found held, each remembered
+    /// with the expiry it holds. A take not found (the copy has not caught up yet, or it lapsed) stays remembered
+    /// until its expiry; the session's own call looks for it again. A readopted take cannot be renewed: the agent's
+    /// key is new, and no certificate of it covers the claim's stamp (agentspaces-rust keeps no agent key across a
+    /// restart), so the claim lapses at the expiry it had.
+    pub async fn readopt_claims(&self) -> usize {
+        let claims: Vec<coord::Claim> = self.state.lock().await.claims.clone();
+        let fleet = self.fleet();
+        let mut found = 0;
+        for claim in claims {
+            if claim.agent.is_empty() || claim.space.is_empty() {
+                continue;
+            }
+            let identity = match fleet.peer().agent_identity(&claim.agent, "PT24H").await {
+                Ok(identity) => identity,
+                Err(e) => {
+                    tracing::warn!(task = %claim.id, agent = %claim.agent, error = %e, "a kept claim's agent was not certified");
+                    continue;
+                }
+            };
+            let space = fleet.space(&claim.space).as_agent(identity);
+            let Ok(Some(taken)) = space.held(&EntryId::new(&claim.id), Duration::from_secs(2)).await else {
+                tracing::info!(task = %claim.id, session = %claim.session, "a kept claim is not held here yet");
+                continue;
+            };
+            found += 1;
+            // Not renewed here: a renewal re-signs the claim under its first stamp, which only the key of the agent
+            // that took it covers, and that key died with the old process (see `coord::update`'s progress).
+            let expires = taken.expires_at_millis();
+            taken.release();
+            let mut state = self.state.lock().await;
+            if let Some(c) = state.claims.iter_mut().find(|c| c.session == claim.session && c.id == claim.id) {
+                c.expires = expires;
+            }
+            self.save_claims(&mut state);
+            tracing::info!(task = %claim.id, session = %claim.session, expires = %support::iso_instant(expires),
+                           "a claim readopted after the start");
+        }
+        found
     }
 
     /// Moves a held task's recorded expiry.
@@ -546,6 +696,7 @@ impl Resident {
             c.expires = expires;
         }
         state.claims_reported.insert((session_id.to_string(), id.to_string()));
+        self.save_claims(&mut state);
     }
 
     /// The `Stop` gate's reason to hold a session back once per claim when it holds a task it never reported on
@@ -571,9 +722,55 @@ carry on (it keeps the claim), completed with the evidence (artifacts, commits, 
 stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 { "a task" } else { "tasks" }, shown.join("; ")))
     }
 
+    /// The local session that holds task `id`, by this resident's records.
+    pub async fn claim_holder(&self, id: &str) -> Option<String> {
+        let now = support::now_millis();
+        self.state.lock().await.claims.iter().find(|c| c.id == id && c.expires > now).map(|c| c.session.clone())
+    }
+
+    /// An owner's order released task `id` from `session_id`: the claim is forgotten and lapses at `lapses`, and until
+    /// then the session's renewals and finish are refused with `why`.
+    pub async fn release_claim(&self, session_id: &str, id: &str, lapses: i64, why: &str) {
+        let mut state = self.state.lock().await;
+        let now = support::now_millis();
+        state.released.retain(|_, (_, until, _)| *until > now);
+        state.claims.retain(|c| !(c.session == session_id && c.id == id));
+        state.released.insert(id.to_string(), (session_id.to_string(), lapses, why.to_string()));
+        self.save_claims(&mut state);
+    }
+
+    /// Why `session_id` may no longer report on task `id`, when an owner's order released it from that session.
+    pub async fn released_from(&self, id: &str, session_id: &str) -> Option<String> {
+        let state = self.state.lock().await;
+        state.released.get(id).filter(|(s, until, _)| s == session_id && *until > support::now_millis())
+            .map(|(_, _, why)| format!("{why} The task goes to the next bid when its claim lapses; this session no \
+longer holds it."))
+    }
+
+    /// A stop signal for the headless work run on task `id`.
+    pub(crate) async fn worker_stop_register(&self, id: &str) -> std::sync::Arc<tokio::sync::Notify> {
+        let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+        self.state.lock().await.worker_stops.insert(id.to_string(), stop.clone());
+        stop
+    }
+
+    /// Ends the work run's stop signal; answers whether an order fired it.
+    pub(crate) async fn worker_stop_done(&self, id: &str) -> bool {
+        self.state.lock().await.worker_stops.remove(id).is_none()
+    }
+
+    /// Stops the headless work run on task `id`, if one runs.
+    pub async fn stop_worker(&self, id: &str) {
+        if let Some(stop) = self.state.lock().await.worker_stops.remove(id) {
+            stop.notify_one();
+        }
+    }
+
     /// Forgets a task a session finished.
     pub async fn forget_claim(&self, session_id: &str, id: &str) {
-        self.state.lock().await.claims.retain(|c| !(c.session == session_id && c.id == id));
+        let mut state = self.state.lock().await;
+        state.claims.retain(|c| !(c.session == session_id && c.id == id));
+        self.save_claims(&mut state);
     }
 
     /// Deduplicate native model-invocation context without a file store or replicated delivery cursor.
@@ -614,19 +811,69 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
         state.reads_dirty = true;
     }
 
-    /// The read counts of the last `days` days: agent then tool then count.
-    pub async fn reads_since(&self, days: i64) -> BTreeMap<String, BTreeMap<String, u64>> {
-        let first = support::now_millis() / 86_400_000 - days.max(1) + 1;
+    /// Adds `amount` to the count `name` (dotted, such as `worker.runs`) of `source` today, which the metrics space
+    /// gets with the read counts.
+    pub async fn count(&self, source: &str, name: &str, amount: u64) {
+        let day = support::now_millis() / 86_400_000;
+        let mut state = self.state.lock().await;
+        *state.reads.entry(day).or_default().entry(source.to_string()).or_default().entry(name.to_string()).or_default() += amount;
+        state.reads_dirty = true;
+    }
+
+    /// Today's count `name` of `source`.
+    pub async fn counted_today(&self, source: &str, name: &str) -> u64 {
+        let day = support::now_millis() / 86_400_000;
         let state = self.state.lock().await;
-        let mut out: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
-        for (_, agents) in state.reads.range(first..) {
+        state.reads.get(&day).and_then(|a| a.get(source)).and_then(|t| t.get(name)).copied().unwrap_or(0)
+    }
+
+    /// Starts a worker run of `harness` when fewer than `max` run and it has not tried (`entry`, `kind`) yet; marks
+    /// it tried when it starts.
+    pub(crate) async fn worker_begin(&self, harness: &str, entry: &str, kind: &str, max: usize) -> bool {
+        let mut state = self.state.lock().await;
+        let key = (harness.to_string(), entry.to_string(), kind.to_string());
+        if state.worker_tried.contains(&key) || state.worker_running.get(harness).copied().unwrap_or(0) >= max {
+            return false;
+        }
+        state.worker_tried.insert(key);
+        *state.worker_running.entry(harness.to_string()).or_default() += 1;
+        true
+    }
+
+    /// A worker run of `harness` ended.
+    pub(crate) async fn worker_end(&self, harness: &str) {
+        let mut state = self.state.lock().await;
+        if let Some(n) = state.worker_running.get_mut(harness) {
+            *n = n.saturating_sub(1);
+        }
+    }
+
+    /// How many worker runs of `harness` are going now.
+    pub async fn workers_running(&self, harness: &str) -> usize {
+        self.state.lock().await.worker_running.get(harness).copied().unwrap_or(0)
+    }
+
+    /// The read counts not yet posted to the metrics space as they are now: (day, agent, tool, count, the entry of the
+    /// count posted before, if any).
+    pub(crate) async fn reads_to_post(&self) -> Vec<(i64, String, String, u64, Option<EntryId>)> {
+        let state = self.state.lock().await;
+        let mut out = Vec::new();
+        for (day, agents) in &state.reads {
             for (agent, tools) in agents {
                 for (tool, n) in tools {
-                    *out.entry(agent.clone()).or_default().entry(tool.clone()).or_default() += n;
+                    let posted = state.reads_posted.get(&(*day, agent.clone(), tool.clone()));
+                    if posted.is_none_or(|(count, _)| count != n) {
+                        out.push((*day, agent.clone(), tool.clone(), *n, posted.map(|(_, id)| id.clone())));
+                    }
                 }
             }
         }
         out
+    }
+
+    /// Remembers that `count` was posted for (day, agent, tool) as entry `id`.
+    pub(crate) async fn read_posted(&self, day: i64, agent: &str, tool: &str, count: u64, id: EntryId) {
+        self.state.lock().await.reads_posted.insert((day, agent.to_string(), tool.to_string()), (count, id));
     }
 
     /// Writes the read counts when they changed, keeping [`READS_DAYS`] days.
@@ -637,14 +884,34 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
         }
         let oldest = support::now_millis() / 86_400_000 - READS_DAYS;
         state.reads.retain(|day, _| *day > oldest);
+        state.reads_posted.retain(|(day, _, _), _| *day > oldest);
         state.reads_dirty = false;
         let text = serde_json::to_string(&state.reads).unwrap_or_default();
         let _ = std::fs::write(self.settings.home.join(READS_FILE), text);
     }
 
-    /// Whether this resident has not yet tried to award `task` to `session`'s bid; marks it tried.
-    pub async fn bid_attempt_once(&self, task: &str, session_id: &str) -> bool {
-        self.state.lock().await.bid_attempts.insert((task.to_string(), session_id.to_string()))
+    /// Whether `session`'s bid may take `task` now, marking the take in flight: never tried, or it lost at least
+    /// `settle` ago and the task is free again. A bid that won, or whose take is in flight, may not.
+    pub async fn bid_attempt_begin(&self, task: &str, session_id: &str, settle: Duration) -> bool {
+        let now = support::now_millis();
+        let mut state = self.state.lock().await;
+        let key = (task.to_string(), session_id.to_string());
+        let may = match state.bid_attempts.get(&key) {
+            None => true,
+            Some(BidAttempt::Lost(at)) => now - at >= settle.as_millis() as i64,
+            Some(BidAttempt::InFlight | BidAttempt::Won) => false,
+        };
+        if may {
+            state.bid_attempts.insert(key, BidAttempt::InFlight);
+        }
+        may
+    }
+
+    /// How `session`'s take of `task` ended.
+    pub async fn bid_attempt_end(&self, task: &str, session_id: &str, won: bool) {
+        let at = support::now_millis();
+        self.state.lock().await.bid_attempts.insert((task.to_string(), session_id.to_string()),
+            if won { BidAttempt::Won } else { BidAttempt::Lost(at) });
     }
 
     /// Records that `session_id` won the bid on task `id`, for its next prompt.
@@ -910,7 +1177,9 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
     fn local_name_for(state: &State, harness: &str, session_id: &str) -> String {
         let letters: String = session_id.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect();
         let hash = hex_sha256(session_id);
-        let prefix = if letters.is_empty() { hash[..8].to_string() } else { letters.chars().take(8).collect() };
+        // A headless worker's own session (`worker-<harness>`) is `harness-<harness>-worker`.
+        let prefix = if session_id == format!("{}{harness}", workers::SESSION_PREFIX) { "worker".to_string() }
+            else if letters.is_empty() { hash[..8].to_string() } else { letters.chars().take(8).collect() };
         let name = format!("harness-{harness}-{prefix}");
         match state.by_local_name.get(&name) {
             Some(holder) if holder != session_id => format!("{name}-{}", &hash[..8]),
@@ -1065,8 +1334,9 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
         Some(snapshot)
     }
 
-    /// Retires a session now; false for an unknown one.
+    /// Retires a session now; false for an unknown one. Its status says `done` first.
     pub async fn end(&self, session_id: &str) -> bool {
+        status::write(self, session_id, status::Moment::End).await;
         let mut state = self.state.lock().await;
         match state.find(session_id) {
             Some(at) => {
@@ -1207,8 +1477,19 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
     /// newest session of the harness under the project directory, else an implicit one.
     pub async fn attribute(&self, session_id: Option<&str>, harness: Option<&str>, project: Option<&str>,
                            client: Option<&str>) -> Result<Snapshot, Fail> {
+        self.attribute_as(session_id, harness, project, client, None).await.map(|(s, _)| s)
+    }
+
+    /// [`Resident::attribute`] for an MCP bridge that names the session the resident told it before (`hint`, the
+    /// `x-agentspaces-session` header): when no registered session matches the bridge's process, the hinted one is
+    /// used, and registered from the bridge's headers when this resident does not know it (a restart, PSP-HD-04).
+    /// Answers the session and whether the bridge may keep naming it: true only for a match by the bridge's process
+    /// or by its hint, never for a guess by directory, and never for a harness whose process hosts several
+    /// conversations (Antigravity, Grok).
+    pub async fn attribute_as(&self, session_id: Option<&str>, harness: Option<&str>, project: Option<&str>,
+                              client: Option<&str>, hint: Option<&str>) -> Result<(Snapshot, bool), Fail> {
         if let Some(id) = session_id {
-            return self.heartbeat(id).await.ok_or_else(|| Fail::not_found(format!("no such session: {id}")));
+            return self.heartbeat(id).await.map(|s| (s, false)).ok_or_else(|| Fail::not_found(format!("no such session: {id}")));
         }
         let harness = harness.ok_or_else(|| Fail::bad("name the session, or the harness (and its project directory)"))?;
         if !valid_harness(harness) {
@@ -1227,20 +1508,55 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
         // A native Antigravity process may host several conversations. Never credit its calls to
         // the newest conversation just because its PID/project is shared. Other adapters keep their contract.
         let strict = matches!(harness, "antigravity" | "grok");
+        // Antigravity runs one MCP bridge per process for every conversation in it, and a conversation's hooks fire
+        // (PreInvocation) before each model call, so the call comes from the one conversation of the process whose
+        // hooks fired in the last ACTIVE_WINDOW, when exactly one did; two such conversations stay ambiguous.
+        let now = now_millis();
+        let recent = |found: &[usize]| -> Option<usize> {
+            let live: Vec<usize> = found.iter().copied()
+                .filter(|&i| now - state.sessions[i].last_heartbeat < ACTIVE_WINDOW.as_millis() as i64).collect();
+            (harness == "antigravity" && live.len() == 1).then(|| live[0])
+        };
         let strict_best = if strict {
             let eligible = |s: &&Session| ours(s) && project.is_none_or(|p| related(s.presence.cwd.as_deref(), p));
             let candidates: Vec<usize> = client.and_then(|c| c.parse::<u32>().ok()).map(|pid| {
                 state.sessions.iter().enumerate().filter(|(_,s)| eligible(s) && s.pids.contains(&pid)).map(|(i,_)|i).collect()
             }).unwrap_or_default();
             if candidates.len() == 1 { candidates.first().copied() }
-            else if candidates.len() > 1 || harness == "grok" { None }
+            else if candidates.len() > 1 { recent(&candidates) }
+            else if harness == "grok" { None }
             else {
                 let candidates: Vec<usize> = state.sessions.iter().enumerate()
                     .filter(|(_,s)| eligible(s) && !s.session_id.starts_with("implicit-"))
                     .map(|(i,_)|i).collect();
-                if candidates.len() == 1 { candidates.first().copied() } else { None }
+                if candidates.len() == 1 { candidates.first().copied() } else { recent(&candidates) }
             }
         } else { None };
+        // A bridge's hint: the session the resident named to it before, when no session matches its process.
+        let hint = hint.filter(|h| !strict && !h.starts_with("implicit-") && launched.is_none());
+        if let Some(hint) = hint {
+            if let Some(at) = state.find(hint).filter(|&at| state.sessions[at].harness == harness) {
+                let id = state.sessions[at].session_id.clone();
+                return self.heartbeat_locked(&mut state, &id).await.map(|s| (s, true))
+                    .ok_or_else(|| Fail::internal("the session went away"));
+            }
+            if state.find(hint).is_none() {
+                let request = SessionRequest {
+                    harness: harness.to_string(),
+                    session_id: hint.to_string(),
+                    cwd: project.map(str::to_string),
+                    repo: repo.clone(),
+                    host: None,
+                    capabilities: Vec::new(),
+                    source: Some("bridge".into()),
+                    pids: client.and_then(|c| c.trim().parse::<u32>().ok()).into_iter().collect(),
+                };
+                if request.check().is_ok() {
+                    tracing::info!(session = %hint, harness = %harness, "a session registered from its MCP bridge's headers");
+                    return self.register_locked(&mut state, request).await.map(|(s, _)| (s, true));
+                }
+            }
+        }
         let best = if strict { strict_best } else { launched.or_else(|| match project {
             Some(p) => state.sessions.iter().enumerate()
                 .filter(|(_, s)| ours(s) && related(s.presence.cwd.as_deref(), p))
@@ -1255,7 +1571,9 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
         }) };
         if let Some(at) = best {
             let id = state.sessions[at].session_id.clone();
-            return self.heartbeat_locked(&mut state, &id).await.ok_or_else(|| Fail::internal("the session went away"));
+            let kept = !strict && launched == Some(at);
+            return self.heartbeat_locked(&mut state, &id).await.map(|s| (s, kept))
+                .ok_or_else(|| Fail::internal("the session went away"));
         }
         let suffix: String = client
             .filter(|c| !c.trim().is_empty())
@@ -1277,7 +1595,7 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
             pids: Vec::new(),
         };
         request.check()?;
-        self.register_locked(&mut state, request).await.map(|(s, _)| s)
+        self.register_locked(&mut state, request).await.map(|(s, _)| (s, false))
     }
 
     /// Whether the live switch is on.
@@ -1292,6 +1610,10 @@ stopped you, so the task does not sit claimed and silent.", if shown.len() == 1 
         Ok(())
     }
 }
+
+/// How recently an Antigravity conversation's hooks must have fired for its process's MCP call to be credited to it,
+/// when the process hosts several conversations.
+pub const ACTIVE_WINDOW: Duration = Duration::from_secs(2 * 60);
 
 /// A lease of `d`, bounded to what the wire takes.
 pub fn lease(d: Duration) -> Lease {
@@ -1316,7 +1638,8 @@ fn hex_sha256(text: &str) -> String {
 pub async fn run_ticker(resident: std::sync::Arc<Resident>, mut stop: tokio::sync::watch::Receiver<bool>) {
     let mut every = tokio::time::interval(resident.settings.tick);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The cache's copies on the content swarm are swept about once a minute, the file history collected every ten.
+    // The cache's copies on the content swarm are swept and the read counts posted to the metrics space about once a
+    // minute, the file history collected every ten.
     let sweep_every = (60_000 / resident.settings.tick.as_millis().max(1)).max(1) as u64;
     let mut ticks: u64 = 0;
     // The file history's coalesced writes land each second once they have waited their window.
@@ -1331,9 +1654,13 @@ pub async fn run_ticker(resident: std::sync::Arc<Resident>, mut stop: tokio::syn
                 resident.tick().await;
                 resident.flush_spaces().await;
                 bids::award_due(&resident).await;
+                orders::carry_out(&resident).await;
+                status::tick(&resident).await;
                 resident.flush_reads().await;
                 ticks += 1;
+                workers::tick(&resident).await;
                 if ticks.is_multiple_of(sweep_every) {
+                    metrics::post_reads(&resident).await;
                     cache::sweep(&resident).await;
                     files::hold_current(&resident).await;
                 }

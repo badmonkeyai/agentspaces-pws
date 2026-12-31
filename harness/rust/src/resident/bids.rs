@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Biddable tasks (srad/developer-tools/harness-task-bidding.md). A biddable task is a `Task` in
-//! `harness-bids`, tagged with when its bid window closes. While it is open, sessions bid with a `Bid` (minutes
+//! `inbox` (`harness-bids` before 2026-12-30, srad/developer-tools/pws-inbox.md), tagged with when its bid window closes. While it is open, sessions bid with a `Bid` (minutes
 //! of work, a confidence, one line on how). When the window closes, every resident that holds a bid of one of its
 //! sessions takes the task for that session with the bid's score (`(100 - confidence) * 1000 + estimate`), an
 //! `AUCTION` take (SPEC §7.4, AS-037) under one settle window: the claim lattice gives it to the lowest score, and
@@ -42,6 +42,41 @@ pub const REVIEW_BID: &str = "review.bid";
 /// The bid task's title and round on its review request, for a reject that returns it to bidding.
 pub const REVIEW_TITLE: &str = "review.bid.title";
 pub const REVIEW_ROUND: &str = "review.bid.round";
+/// What a request asks for: `answer` (a written answer or report) or `change` (work in a repository).
+pub const KIND: &str = "request.kind";
+/// Who asked: a person's name at the PWS, a tool's name, or an agent id.
+pub const FROM: &str = "request.from";
+/// The peer that wrote the request; headless workers take only this machine's (srad/developer-tools/pws-inbox.md D5).
+pub const ORIGIN: &str = "request.origin";
+/// The kinds of request.
+pub const KINDS: [&str; 2] = ["answer", "change"];
+
+/// Who asked for a request, and what kind it is.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub kind: String,
+    pub from: String,
+}
+
+impl Request {
+    /// A request from `session`'s agent; `kind` defaults to `change` when the session is in a repository.
+    pub fn of(session: &Snapshot, kind: Option<String>, from: Option<String>) -> Result<Request, Fail> {
+        let kind = kind.unwrap_or_else(|| if session.repo.is_some() { "change" } else { "answer" }.into());
+        if !KINDS.contains(&kind.as_str()) {
+            return Err(Fail::bad(format!("kind is answer or change, not {kind}")));
+        }
+        let from = from.filter(|f| !f.trim().is_empty()).unwrap_or_else(|| session.agent.clone());
+        if from.chars().count() > 200 || from.chars().any(char::is_control) {
+            return Err(Fail::bad("from is one line of at most 200 characters"));
+        }
+        Ok(Request { kind, from })
+    }
+
+    /// The request's tags as a finished request carries them on to its review, and back to bidding after a reject.
+    pub fn tags_of(tags: &Map) -> Vec<(String, String)> {
+        [KIND, FROM, ORIGIN].iter().filter_map(|k| text_tag(tags, k).map(|v| (k.to_string(), v))).collect()
+    }
+}
 /// The default bid window, and its bounds.
 pub const DEFAULT_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub const MIN_WINDOW: Duration = Duration::from_secs(60);
@@ -51,7 +86,7 @@ const BID_AFTER_CLOSE: Duration = Duration::from_secs(2 * 3600);
 const READ_LIMIT: usize = 1_000;
 
 fn space_name(resident: &Resident) -> String {
-    resident.settings().spaces.bids.clone()
+    resident.settings().spaces.inbox.clone()
 }
 
 fn number_tag(tags: &Map, key: &str) -> Option<i64> {
@@ -63,9 +98,9 @@ pub fn closes(view: &agentspaces::space::EntryView) -> i64 {
     number_tag(view.tags(), CLOSES).unwrap_or(0)
 }
 
-/// `task_publish` with `bidding`: a biddable task in `harness-bids`, open to bids for `window`. It must carry
-/// acceptance criteria, which the reviewer judges the finished work against.
-pub async fn publish(resident: &Resident, session: &Snapshot, p: Publish, window: Duration, round: i64)
+/// `task_publish` with `bidding`, `agentspaces ask`, or the PWS Inbox page: a request in the group's inbox, open to
+/// bids for `window`. It must carry acceptance criteria, which the reviewer judges the finished work against.
+pub async fn publish(resident: &Resident, session: &Snapshot, p: Publish, window: Duration, round: i64, request: Request)
                      -> Result<Value, Fail> {
     if p.acceptance.as_deref().is_none_or(|a| a.trim().is_empty()) {
         return Err(Fail::bad("a biddable task needs acceptance criteria: its reviewer judges the work against them"));
@@ -74,8 +109,12 @@ pub async fn publish(resident: &Resident, session: &Snapshot, p: Publish, window
     let mut tags = Map::new();
     tags.insert(Cbor::Text(CLOSES.into()), Cbor::Text(closes.to_string()));
     tags.insert(Cbor::Text(ROUND.into()), Cbor::Text(round.to_string()));
+    tags.insert(Cbor::Text(KIND.into()), Cbor::Text(request.kind.clone()));
+    tags.insert(Cbor::Text(FROM.into()), Cbor::Text(request.from.clone()));
+    tags.insert(Cbor::Text(ORIGIN.into()), Cbor::Text(resident.fleet().peer().peer_id().to_string()));
     let mut out = coord::publish_in(resident, session, p, &space_name(resident), tags).await?;
     out["bidding"] = json!({"closes": iso_instant(closes), "windowSeconds": window.as_secs(), "round": round});
+    out["request"] = json!({"kind": request.kind, "from": request.from});
     out["next"] = json!(format!("sessions bid with task_bid until {}; the task then goes to the best bid (the highest \
 confidence, then the lowest estimate), and its finished work goes to a reviewer of another harness", iso_instant(closes)));
     Ok(out)
@@ -155,6 +194,10 @@ pub async fn list(resident: &Resident, session: &Snapshot, repo: Option<&str>) -
         out["closes"] = json!(iso_instant(closes));
         out["state"] = json!(if now < closes { "bidding" } else { "awarding" });
         out["round"] = json!(number_tag(t.view().tags(), ROUND).unwrap_or(1));
+        out["kind"] = json!(text_tag(t.view().tags(), KIND));
+        out["from"] = json!(text_tag(t.view().tags(), FROM));
+        out["origin"] = json!(text_tag(t.view().tags(), ORIGIN));
+        out["reopens"] = json!(text_tag(t.view().tags(), super::orders::REOPENS));
         out["yourBid"] = json!(shown.iter().any(|b| b["yours"] == true));
         out["bids"] = Value::Array(shown);
         out
@@ -184,31 +227,47 @@ pub async fn award_due(resident: &Arc<Resident>) {
             if !local.contains(&session) || !b.view().issuer().starts_with(&peer) {
                 continue; // another resident awards its own sessions' bids
             }
-            if !resident.bid_attempt_once(&id, &session).await {
+            // A task listed here is free: never awarded, or its winner let its claim lapse (TB-07).
+            if !resident.bid_attempt_begin(&id, &session, resident.settings().bid_settle).await {
                 continue;
             }
-            let (resident, key, title, score) = (resident.clone(), key.clone(), t.value().title.clone(), b.value().score());
-            tokio::spawn(async move { award(&resident, &session, &key, &title, score).await });
+            let (resident, id, key, title, score) =
+                (resident.clone(), id.clone(), key.clone(), t.value().title.clone(), b.value().score());
+            tokio::spawn(async move {
+                let won = award(&resident, &session, &key, &title, score).await;
+                resident.bid_attempt_end(&id, &session, won).await;
+            });
         }
     }
 }
 
-async fn award(resident: &Resident, session: &str, key: &str, title: &str, score: f64) {
+/// One bid's take of a free biddable task; answers whether it won.
+async fn award(resident: &Resident, session: &str, key: &str, title: &str, score: f64) -> bool {
     let settings = resident.settings();
-    let Ok(space) = resident.session_space(session, &settings.spaces.bids).await else { return };
+    let Ok(space) = resident.session_space(session, &settings.spaces.inbox).await else { return false };
     let space = space.with_settle(settings.bid_settle).with_bid(score);
     let template = Template::of::<Task>().tag_eq(TASK_KEY, key.to_string());
-    match space.take_typed::<Task>(&template, lease(coord::CLAIM_LEASE), Duration::ZERO).await {
+    match space.take_typed::<Task>(&template, lease(settings.bid_claim_lease), Duration::ZERO).await {
         Ok(Some(taken)) => {
             let id = taken.entry_id().as_str().to_string();
             let expires = taken.taken().expires_at_millis();
-            resident.remember_claim(coord::Claim { session: session.to_string(), id: id.clone(), title: title.to_string(), expires }).await;
+            let (mission, step) = coord::mission_of(taken.entry().tags());
+            resident.remember_claim(coord::Claim { session: session.to_string(), id: id.clone(), title: title.to_string(), expires,
+                space: settings.spaces.inbox.clone(), mission, step, ..Default::default() }).await;
+            super::status::write(resident, session, super::status::Moment::Claim).await;
             resident.note_bid_won(session, &id, title).await;
             tracing::info!(task = %id, session = %session, score, "bid task awarded");
             taken.release();
+            true
         }
-        Ok(None) => tracing::info!(task = %key, session = %session, score, "a better bid took the bid task"),
-        Err(e) => tracing::warn!(task = %key, error = %e, "the bid task's award failed"),
+        Ok(None) => {
+            tracing::info!(task = %key, session = %session, score, "a better bid took the bid task");
+            false
+        }
+        Err(e) => {
+            tracing::warn!(task = %key, error = %e, "the bid task's award failed");
+            false
+        }
     }
 }
 
@@ -216,8 +275,8 @@ async fn award(resident: &Resident, session: &str, key: &str, title: &str, score
 /// acceptance criteria and the result's evidence, tagged so the gate keeps the winner off it.
 #[allow(clippy::too_many_arguments)]
 pub async fn request_review(resident: &Resident, session: &Snapshot, task_id: &str, task: &Task, key: &str, round: i64,
-                            summary: Option<&str>, artifacts: Vec<String>, commits: Vec<String>, tests: Option<&str>)
-                            -> Result<Value, Fail> {
+                            request: Vec<(String, String)>, summary: Option<&str>, artifacts: Vec<String>,
+                            commits: Vec<String>, tests: Option<&str>) -> Result<Value, Fail> {
     let brief = format!("Confirm that the winner of bid task {task_id} did the work, against its acceptance criteria.\n\n\
 The task: {}\n\nThe winner's report: {}\nTests: {}",
         task.brief.as_deref().unwrap_or(&task.title), summary.unwrap_or("(none)"), tests.unwrap_or("(none)"));
@@ -225,6 +284,9 @@ The task: {}\n\nThe winner's report: {}\nTests: {}",
     tags.insert(Cbor::Text(REVIEW_BID.into()), Cbor::Text(key.to_string()));
     tags.insert(Cbor::Text(REVIEW_TITLE.into()), Cbor::Text(task.title.chars().take(200).collect()));
     tags.insert(Cbor::Text(REVIEW_ROUND.into()), Cbor::Text(round.to_string()));
+    for (k, v) in request {
+        tags.insert(Cbor::Text(k), Cbor::Text(v));
+    }
     super::reviews::request_tagged(resident, session, super::reviews::Request {
         title: format!("Review bid task: {}", task.title),
         brief,
@@ -257,7 +319,11 @@ pub async fn return_to_bidding(resident: &Resident, reviewer: &Snapshot, request
         ttl: None,
         space: None,
     };
-    publish(resident, reviewer, p, DEFAULT_WINDOW, round + 1).await.ok()
+    let request = Request {
+        kind: text_tag(request.tags(), KIND).unwrap_or_else(|| "change".into()),
+        from: text_tag(request.tags(), FROM).unwrap_or_else(|| reviewer.agent.clone()),
+    };
+    publish(resident, reviewer, p, DEFAULT_WINDOW, round + 1, request).await.ok()
 }
 
 /// The prompt lines about bidding: bids this session won since its last prompt, and open biddable tasks of its

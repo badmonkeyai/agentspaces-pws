@@ -70,6 +70,66 @@ class RecordsTest {
         assertThatThrownBy(() -> new Progress("t", null, 101, List.of()))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(new Progress("t", null, -1, null).percent()).isEqualTo(-1);
+        assertThatThrownBy(() -> new Metric("reads.task_list", "harness-codex-1", "30/12/2026", 1, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("YYYY-MM-DD");
+        assertThat(new Metric("reads.task_list", "harness-codex-1", "2026-12-30", 1, null).day()).isEqualTo("2026-12-30");
+        assertThatThrownBy(() -> new Response("r", "t", "done", null, null, null, "a", null, null, null, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("state");
+        assertThat(new Response("r", "t", Response.CHANGES, null, null, null, "a", null, null, null, null).artifacts()).isEmpty();
+        assertThat(new Response("r", "t", Response.CANCELLED, null, null, null, "a", null, null, null, "o").order()).isEqualTo("o");
+    }
+
+    /** §3.8: an order names one of the six actions, and a window of at most an hour. */
+    @Test
+    void orderChecksItsActionAndWindow() {
+        assertThatThrownBy(() -> new Order("r", "delete", "owner", null, 0))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("action");
+        assertThatThrownBy(() -> new Order("r", Order.EXTEND, "owner", null, 61))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("minutes");
+        assertThat(new Order("r", Order.REOPEN, "owner", "again", 15).minutes()).isEqualTo(15);
+    }
+
+    /** pws-sfs-planner §3.11: a session action names its session, and a request action names none. */
+    @Test
+    void sessionOrdersNameTheirSession() {
+        assertThatThrownBy(() -> new Order("s1", Order.NUDGE, "owner", null, 0))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("names its session");
+        assertThatThrownBy(() -> new Order("r", Order.CANCEL, "owner", null, 0, "s1"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("names no session");
+        assertThat(new Order("res-1", Order.UNLOCK, "owner", null, 0, "s1").session()).isEqualTo("s1");
+    }
+
+    /** pws-sfs-planner §3.3: a status names one of the five states and no negative step. */
+    @Test
+    void statusChecksItsStateAndStep() {
+        assertThatThrownBy(() -> new Status("a", "h", null, null, null, 0, "busy", null, null, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("state");
+        assertThatThrownBy(() -> new Status("a", "h", null, null, null, -1, Status.WORKING, null, null, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("step");
+        assertThat(new Status("a", "h", null, null, null, 0, Status.DONE, null, null, null).blockers()).isEmpty();
+    }
+
+    /** pws-sfs-planner §3.1: a mission names one of its states and a width of at most 16, 0 meaning 4. */
+    @Test
+    void missionChecksItsStateAndWidth() {
+        assertThatThrownBy(() -> new Mission("t", "s", null, 0, "begun", null, "o", false, 0, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("state");
+        assertThatThrownBy(() -> new Mission("t", "s", null, 1, Mission.RUNNING, null, "o", false, 17, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("width");
+        assertThat(new Mission("t", "s", null, 1, Mission.RUNNING, null, "o", true, 0, null).effectiveWidth()).isEqualTo(4);
+        assertThat(new Mission("t", "s", null, 1, Mission.RUNNING, null, "o", true, 2, null).effectiveWidth()).isEqualTo(2);
+    }
+
+    /** pws-sfs-planner §3.9: a deviation names its kind and state, a note, and the revision that planned it. */
+    @Test
+    void deviationChecksItsKindStateAndRevision() {
+        assertThatThrownBy(() -> new Deviation("m", 1, null, "surprise", "n", null, "b", Deviation.OPEN, 0, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("kind");
+        assertThatThrownBy(() -> new Deviation("m", 1, null, Deviation.DEFECT, " ", null, "b", Deviation.OPEN, 0, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("note");
+        assertThatThrownBy(() -> new Deviation("m", 1, null, Deviation.DEFECT, "n", null, "b", Deviation.PLANNED, 0, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("revision");
+        assertThat(new Deviation("m", 1, null, Deviation.DEFECT, "n", null, "b", Deviation.PLANNED, 2, null).revision()).isEqualTo(2);
     }
 
     /** D11: the artifact attributes leave out absent values and refuse an unknown kind. */

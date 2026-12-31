@@ -70,6 +70,11 @@ record PwsDirectory(Path root) {
         return root.resolve("logs").resolve("pws.log");
     }
 
+    /** The SFS child's directory, {@code sfs/}: its peer keys in {@code sfs/keys} (pws-sfs-planner.md §6.10). */
+    Path sfs() {
+        return root.resolve("sfs");
+    }
+
     Path token() {
         return root.resolve("token");
     }

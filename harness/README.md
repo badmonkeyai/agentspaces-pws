@@ -28,7 +28,10 @@ Choose the install path for your client. The Claude Code marketplace is at the r
 | Antigravity CLI | `agentspaces antigravity install` | [Antigravity](antigravity/README.md) |
 | First-party Grok CLI | Resolve imported-plugin conflicts, then `agentspaces grok install` | [Grok](grok/README.md) |
 
-The three `agentspaces` installers each offer `--dry-run`, `status` and `uninstall`. After installing, start
+The three `agentspaces` installers each offer `--dry-run`, `status` and `uninstall`. The Codex and Antigravity
+installers write the binary's full path into the MCP config and the hooks, because a client started from the Dock
+or an editor may run with a PATH that leaves out `~/.cargo/bin`. Set `AGENTSPACES_BIN` to write another path, and
+install again after you move the binary. After installing, start
 a new client session, check that its hooks and MCP tools are enabled, and ask it for the fleet context. We
 captured the native hook payloads from `agy` 1.5.30 and `grok` 2.0.15, and each native guide lists the live
 checks that remain. After you change the binary, [restart the resident](docs/resident.md#upgrading-the-resident)

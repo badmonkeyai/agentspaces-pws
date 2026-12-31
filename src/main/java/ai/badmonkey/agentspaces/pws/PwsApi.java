@@ -89,6 +89,11 @@ final class PwsApi {
     }
 
     /** The group whose id ends in {@code key}, by name. */
+    /** This PWS's peer id: a request it issues names it as its origin (srad/developer-tools/pws-inbox.md D5). */
+    String peerId() {
+        return identity.peerId().value();
+    }
+
     Optional<AgentSpaces.GroupContext> group(String key) {
         for (String name : fleet.groupNames()) {
             AgentSpaces.GroupContext context = fleet.group(name);
@@ -170,6 +175,9 @@ final class PwsApi {
                 space.put("purpose", info.value().purpose());
                 space.put("createdBy", info.issuer() == null ? "" : info.issuer().toString());
             }
+            // Whether this copy has caught up with the group (srad/replica-caught-up.md): the hot deploy waits for it
+            // on every space before it restarts the next holder (pws-sfs-planner.md §3.12, PSP-HD-07).
+            space.put("replica", context.space(name).replicaState().name());
             if (context.space(name) instanceof ReplicatedSpace replicated) {
                 ReplicatedSpace.Stats stats = replicated.stats();
                 // The console's four numbers (PWS-V-01), from the replica: the console's own view decodes only the

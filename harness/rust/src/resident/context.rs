@@ -349,6 +349,10 @@ check the work against its criteria, and review_complete with a verdict.", shown
         out.push_str(&item(&line));
         out.push('\n');
     }
+    for line in super::keep::prompt_lines(resident, session).await {
+        out.push_str(&item(&line));
+        out.push('\n');
+    }
     if let Ok(inbox) = super::coord::inbox(resident, session, None, false).await {
         let new = |field: &str| inbox[field].as_array().map_or(0, |all| all.iter().filter(|r| r["new"] == true).count());
         let (results, verdicts) = (new("results"), new("reviews"));

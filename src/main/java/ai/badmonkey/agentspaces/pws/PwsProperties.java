@@ -35,6 +35,8 @@ public class PwsProperties {
     private final Beacon beacon = new Beacon();
     private final Log log = new Log();
     private final Durable durable = new Durable();
+    private final Sfs sfs = new Sfs();
+    private final Command command = new Command();
     private final Console console = new Console();
     private final ExposurePorts exposure = new ExposurePorts();
 
@@ -69,6 +71,14 @@ public class PwsProperties {
 
     public Log getLog() {
         return log;
+    }
+
+    public Sfs getSfs() {
+        return sfs;
+    }
+
+    public Command getCommand() {
+        return command;
     }
 
     public Durable getDurable() {
@@ -202,6 +212,113 @@ public class PwsProperties {
 
         public void setEvery(Duration every) {
             this.every = every;
+        }
+    }
+
+    /**
+     * {@code pws.sfs.*} (srad/developer-tools/pws-sfs-planner.md §6.10): whether the PWS runs the SFS child, the jar
+     * (by default {@code sfs-planner.jar} beside the running {@code agentspaces-pws.jar}), and its heap cap.
+     */
+    public static class Sfs {
+        private boolean enabled = true;
+        private Path jar;
+        private String heap = "512m";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Path getJar() {
+            return jar;
+        }
+
+        public void setJar(Path jar) {
+            this.jar = jar;
+        }
+
+        public String getHeap() {
+            return heap;
+        }
+
+        public void setHeap(String heap) {
+            if (heap == null || !heap.matches("[0-9]+[kmgKMG]?")) {
+                throw new IllegalArgumentException("pws.sfs.heap is a JVM size such as 512m: " + heap);
+            }
+            this.heap = heap;
+        }
+    }
+
+    /**
+     * {@code pws.command.*}: the command center's thresholds (srad/developer-tools/pws-sfs-planner.md §3.11.1). A claim
+     * is moving with an edit or a turn within {@code moving}, quiet after {@code quiet} with none; a lock is stale after
+     * {@code lock} without an edit to its file, an award after {@code award} with nothing from its winner; a live member
+     * is idle after {@code idle} without a turn; a review request is stuck after {@code review} unclaimed.
+     */
+    public static class Command {
+        private Duration moving = Duration.ofMinutes(10);
+        private Duration quiet = Duration.ofMinutes(30);
+        private Duration lock = Duration.ofMinutes(30);
+        private Duration award = Duration.ofMinutes(30);
+        private Duration idle = Duration.ofMinutes(5);
+        private Duration review = Duration.ofHours(1);
+
+        public Duration getMoving() {
+            return moving;
+        }
+
+        public void setMoving(Duration moving) {
+            this.moving = positive(moving, "moving");
+        }
+
+        public Duration getQuiet() {
+            return quiet;
+        }
+
+        public void setQuiet(Duration quiet) {
+            this.quiet = positive(quiet, "quiet");
+        }
+
+        public Duration getLock() {
+            return lock;
+        }
+
+        public void setLock(Duration lock) {
+            this.lock = positive(lock, "lock");
+        }
+
+        public Duration getAward() {
+            return award;
+        }
+
+        public void setAward(Duration award) {
+            this.award = positive(award, "award");
+        }
+
+        public Duration getIdle() {
+            return idle;
+        }
+
+        public void setIdle(Duration idle) {
+            this.idle = positive(idle, "idle");
+        }
+
+        public Duration getReview() {
+            return review;
+        }
+
+        public void setReview(Duration review) {
+            this.review = positive(review, "review");
+        }
+
+        private static Duration positive(Duration d, String name) {
+            if (d == null || d.isNegative() || d.isZero()) {
+                throw new IllegalArgumentException("pws.command." + name + " is a positive duration: " + d);
+            }
+            return d;
         }
     }
 

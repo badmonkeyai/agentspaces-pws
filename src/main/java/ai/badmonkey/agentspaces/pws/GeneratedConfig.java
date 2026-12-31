@@ -32,13 +32,19 @@ final class GeneratedConfig {
      */
     static final String DATA_SPACE = "data";
 
+    /** The missions, their plan steps, deviations and the SFS agents' requests (pws-sfs-planner.md §3.1). */
+    static final String PLANS_SPACE = "plans";
+
+    /** One Status per member on the active mission (pws-sfs-planner.md §3.3). */
+    static final String STATUS_SPACE = "status";
+
     /**
      * The spaces each group the PWS holds declares: the harness's, the file-share notices, and the Groovy
      * console's data space, so what the agents and notebooks write is kept while they are away.
      */
     static final List<String> SPACES = List.of("harness-notes", "harness-tasks", "harness-reservations",
             "harness-presence", "harness-live", SpaceRegistrar.SPACES, "harness-checkpoints", "harness-reviews", FileShare.NOTICE_SPACE,
-            DATA_SPACE, ActivityView.BIDS);
+            DATA_SPACE, ActivityView.INBOX, ActivityView.OUTBOX, ActivityView.METRICS, PLANS_SPACE, STATUS_SPACE);
 
     private GeneratedConfig() {
     }

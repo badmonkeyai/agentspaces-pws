@@ -19,8 +19,14 @@
 //! harness, the project directory when it is known (`--project`, `AGENTSPACES_PROJECT`, or Claude
 //! Code's `CLAUDE_PROJECT_DIR`), and its parent process, so the daemon writes as that session's agent.
 //! A request the daemon cannot answer gets a JSON-RPC error, so the harness never waits on it.
+//!
+//! A resident that is restarting (a hot deploy, srad/developer-tools/pws-sfs-planner.md §3.12) is waited for: while
+//! nothing listens, the bridge tries again with a short backoff for up to `AGENTSPACES_BRIDGE_WAIT` (30 s) before it
+//! answers the failure (PSP-HD-03). And the bridge names the session the resident credited its calls to
+//! (`x-agentspaces-session`), so a restarted resident registers that session from the bridge's headers at its first
+//! call (PSP-HD-04).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -36,7 +42,14 @@ pub struct BridgeOptions {
     pub client: Option<String>,
     pub path: String,
     pub timeout: Duration,
+    /// How long a message waits for a resident that does not answer (restarting, or starting) before it fails.
+    pub wait: Duration,
 }
+
+/// How long a bridge waits for its resident by default (`AGENTSPACES_BRIDGE_WAIT`).
+pub const DEFAULT_WAIT: Duration = Duration::from_secs(30);
+/// The longest pause between two tries.
+const MAX_PAUSE: Duration = Duration::from_secs(2);
 
 impl Default for BridgeOptions {
     fn default() -> Self {
@@ -46,6 +59,7 @@ impl Default for BridgeOptions {
             client: None,
             path: "/mcp".into(),
             timeout: Duration::from_secs(60),
+            wait: DEFAULT_WAIT,
         }
     }
 }
@@ -83,6 +97,8 @@ pub fn bridge_options(args: &[String], env: &Env) -> BridgeOptions {
         client: parent_pid(),
         path: env.get("AGENTSPACES_MCP_PATH").unwrap_or("/mcp").to_string(),
         timeout: Duration::from_secs(60),
+        wait: crate::resident::support::parse_duration(env.get("AGENTSPACES_BRIDGE_WAIT")).ok().flatten()
+            .unwrap_or(DEFAULT_WAIT).min(Duration::from_secs(600)),
     }
 }
 
@@ -98,28 +114,42 @@ pub fn parent_pid() -> Option<String> {
     }
 }
 
-/// Runs the bridge until its input ends. The endpoint is resolved again for each message (unless
+/// Runs the bridge until its input ends. The endpoint is resolved again for each message and each try (unless
 /// `AGENTSPACES_URL` fixes it), so a bridge a harness launched before the resident started reaches it once
-/// it answers; and a bridge that finds no resident starts one, as a hook does.
+/// it answers; a bridge that finds no resident starts one, as a hook does; and a message whose resident does
+/// not answer (restarting) is tried again for up to [`BridgeOptions::wait`].
 pub async fn run_bridge(env: &Env, options: &BridgeOptions, input: impl AsyncRead + Unpin,
                         mut output: impl AsyncWrite + Unpin) -> std::io::Result<()> {
     let mut current: Option<(DaemonEndpoint, reqwest::Client)> = None;
+    let mut session: Option<String> = None;
     let mut lines = BufReader::new(input).lines();
     while let Some(line) = lines.next_line().await? {
         let line = line.strip_suffix('\r').unwrap_or(&line);
         if line.trim().is_empty() {
             continue;
         }
-        let endpoint = crate::config::endpoint(env);
-        if current.as_ref().is_none_or(|(known, _)| *known != endpoint) {
-            let http = crate::client::http_client(&endpoint, options.timeout);
-            current = Some((endpoint, http));
-        }
-        let (endpoint, http) = current.as_ref().expect("set above");
-        if !endpoint.explicit && endpoint.socket.is_none() && env.get("AGENTSPACES_AUTOSTART") != Some("0") {
-            let _ = crate::hook::start_resident(env);
-        }
-        for answer in forward_with(http, endpoint, options, line).await {
+        let started = Instant::now();
+        let mut pause = Duration::from_millis(100);
+        let answers = loop {
+            let endpoint = crate::config::endpoint(env);
+            if current.as_ref().is_none_or(|(known, _)| *known != endpoint) {
+                let http = crate::client::http_client(&endpoint, options.timeout);
+                current = Some((endpoint, http));
+            }
+            let (endpoint, http) = current.as_ref().expect("set above");
+            if !endpoint.explicit && endpoint.socket.is_none() && env.get("AGENTSPACES_AUTOSTART") != Some("0") {
+                let _ = crate::hook::start_resident(env);
+            }
+            match send(http, endpoint, options, line, &mut session).await {
+                Sent::Answered(answers) => break answers,
+                Sent::Unreachable(answers) if started.elapsed() >= options.wait => break answers,
+                Sent::Unreachable(_) => {
+                    tokio::time::sleep(pause.min(options.wait.saturating_sub(started.elapsed()))).await;
+                    pause = (pause * 2).min(MAX_PAUSE);
+                }
+            }
+        };
+        for answer in answers {
             output.write_all(answer.as_bytes()).await?;
             output.write_all(b"\n").await?;
         }
@@ -128,16 +158,25 @@ pub async fn run_bridge(env: &Env, options: &BridgeOptions, input: impl AsyncRea
     Ok(())
 }
 
-/// Forwards one message and returns the messages to write back.
+/// Forwards one message and returns the messages to write back, trying once.
 pub async fn forward(endpoint: &DaemonEndpoint, options: &BridgeOptions, line: &str) -> Vec<String> {
     let http = crate::client::http_client(endpoint, options.timeout);
-    forward_with(&http, endpoint, options, line).await
+    match send(&http, endpoint, options, line, &mut None).await {
+        Sent::Answered(answers) | Sent::Unreachable(answers) => answers,
+    }
 }
 
-async fn forward_with(http: &reqwest::Client, endpoint: &DaemonEndpoint, options: &BridgeOptions,
-                      line: &str) -> Vec<String> {
+/// What one try gave: the messages to write back, or the failure to write once the wait is over when nothing
+/// reached the resident (no resident listens, or no token yet), which is safe to try again.
+enum Sent {
+    Answered(Vec<String>),
+    Unreachable(Vec<String>),
+}
+
+async fn send(http: &reqwest::Client, endpoint: &DaemonEndpoint, options: &BridgeOptions, line: &str,
+              session: &mut Option<String>) -> Sent {
     let (id, is_request) = match serde_json::from_str::<Value>(line) {
-        Err(_) => return vec![error(&Value::Null, -32700, "not JSON")],
+        Err(_) => return Sent::Answered(vec![error(&Value::Null, -32700, "not JSON")]),
         Ok(Value::Object(message)) => (
             message.get("id").filter(|id| !id.is_null()).cloned().unwrap_or(Value::Null),
             message.contains_key("method") && message.contains_key("id"),
@@ -146,7 +185,7 @@ async fn forward_with(http: &reqwest::Client, endpoint: &DaemonEndpoint, options
     };
     let fail = |message: String| if is_request { vec![error(&id, -32000, &message)] } else { Vec::new() };
     if endpoint.token.is_none() && endpoint.socket.is_none() {
-        return fail("AgentSpaces daemon: no token; start the daemon once, or set AGENTSPACES_TOKEN".into());
+        return Sent::Unreachable(fail("AgentSpaces daemon: no token; start the daemon once, or set AGENTSPACES_TOKEN".into()));
     }
     let mut request = http
         .post(format!("{}{}", endpoint.url, options.path))
@@ -164,11 +203,29 @@ async fn forward_with(http: &reqwest::Client, endpoint: &DaemonEndpoint, options
     if let Some(client) = &options.client {
         request = request.header("x-agentspaces-client", client);
     }
-    let unreachable = |e: String| fail(format!("AgentSpaces daemon is not reachable at {}: {e}", endpoint.display()));
+    if let Some(named) = session.as_ref().and_then(|s| reqwest::header::HeaderValue::from_str(s).ok()) {
+        request = request.header("x-agentspaces-session", named);
+    }
     let response = match request.send().await {
         Ok(response) => response,
-        Err(e) => return unreachable(describe(&e, options.timeout)),
+        // Nothing listens (a restarting resident): the message never reached it, so it may be tried again.
+        Err(e) if e.is_connect() => return Sent::Unreachable(fail(format!(
+            "AgentSpaces daemon is not reachable at {}: {}", endpoint.display(), describe(&e, options.timeout)))),
+        Err(e) => return Sent::Answered(fail(format!("AgentSpaces daemon is not reachable at {}: {}", endpoint.display(),
+            describe(&e, options.timeout)))),
     };
+    if let Some(named) = response.headers().get("x-agentspaces-session").and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty() && v.len() <= 256)
+    {
+        *session = Some(named.to_string());
+    }
+    Sent::Answered(answer(response, endpoint, options, &id, is_request).await)
+}
+
+async fn answer(response: reqwest::Response, endpoint: &DaemonEndpoint, options: &BridgeOptions, id: &Value,
+                is_request: bool) -> Vec<String> {
+    let fail = |message: String| if is_request { vec![error(id, -32000, &message)] } else { Vec::new() };
+    let unreachable = |e: String| fail(format!("AgentSpaces daemon is not reachable at {}: {e}", endpoint.display()));
     let status = response.status();
     let stream = response
         .headers()
@@ -282,5 +339,73 @@ mod tests {
         assert_eq!(no_token["id"], 3);
         assert_eq!(no_token["error"]["code"], -32000);
         assert!(forward(&endpoint, &options, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await.is_empty());
+    }
+
+    #[test]
+    fn the_wait_comes_from_the_environment() {
+        assert_eq!(bridge_options(&[], &Env::default()).wait, DEFAULT_WAIT);
+        let env = Env::default().with("AGENTSPACES_BRIDGE_WAIT", "5s");
+        assert_eq!(bridge_options(&[], &env).wait, Duration::from_secs(5));
+    }
+
+    /// PSP-HD-03 and PSP-HD-04: a message sent while no resident listens waits for one that starts late, and the
+    /// session the resident named comes back on the next message.
+    #[tokio::test]
+    async fn a_message_waits_for_a_late_resident_and_names_its_session() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt as _};
+        let home = std::env::temp_dir().join(format!("agentspaces-bridge-wait-{}", std::process::id()));
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let env = Env::default()
+            .with("AGENTSPACES_HOME", &home.to_string_lossy())
+            .with("AGENTSPACES_URL", &format!("http://127.0.0.1:{port}"))
+            .with("AGENTSPACES_TOKEN", "t")
+            .with("AGENTSPACES_AUTOSTART", "0");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let heard = seen.clone();
+        let server = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buffer = vec![0u8; 8192];
+                let mut read = 0;
+                loop {
+                    let n = stream.read(&mut buffer[read..]).await.unwrap();
+                    read += n;
+                    let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+                    if n == 0 || text.contains("\r\n\r\n") && text.ends_with('}') {
+                        heard.lock().unwrap().push(text);
+                        break;
+                    }
+                }
+                let body = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+                let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nx-agentspaces-session: s-1\r\n\
+                                     content-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                stream.shutdown().await.ok();
+            }
+        });
+        let options = BridgeOptions { wait: Duration::from_secs(10), ..BridgeOptions::default() };
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n\
+                     {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n";
+        let mut output = Vec::new();
+        run_bridge(&env, &options, input.as_bytes(), &mut output).await.unwrap();
+        server.await.unwrap();
+        let answers = String::from_utf8(output).unwrap();
+        assert_eq!(answers.lines().filter(|l| l.contains("\"result\"")).count(), 2, "{answers}");
+        let seen = seen.lock().unwrap();
+        assert!(!seen[0].to_lowercase().contains("x-agentspaces-session"), "{}", seen[0]);
+        assert!(seen[1].to_lowercase().contains("x-agentspaces-session: s-1"), "{}", seen[1]);
+
+        // With no resident at all, the failure comes back once the wait is over.
+        let options = BridgeOptions { wait: Duration::from_millis(300), ..BridgeOptions::default() };
+        let started = Instant::now();
+        let mut output = Vec::new();
+        run_bridge(&env, &options, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n".as_bytes(),
+                   &mut output).await.unwrap();
+        let failed: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(failed["error"]["code"], -32000);
+        assert!(started.elapsed() >= Duration::from_millis(300), "{:?}", started.elapsed());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -336,6 +336,14 @@ final class PwsHttp implements SmartLifecycle {
                     send(exchange, 200, ActivityView.of(context));
                     return;
                 }
+                case "command" -> {
+                    send(exchange, 200, CommandView.of(context, CommandView.Thresholds.of(properties.getCommand())));
+                    return;
+                }
+                case "inbox" -> {
+                    send(exchange, 200, InboxView.of(context));
+                    return;
+                }
                 case "sessions" -> {
                     send(exchange, 200, SessionsView.of(context,
                             properties.getAddressFile().resolveSibling("resident.json")));
@@ -409,6 +417,22 @@ final class PwsHttp implements SmartLifecycle {
         }
         if (method.equals("DELETE") && parts.length == 2 && parts[0].equals("groups")) {
             send(exchange, 202, changed(actions.leave(parts[1])));
+            return;
+        }
+        if (method.equals("POST") && parts.length == 3 && parts[0].equals("groups") && parts[2].equals("inbox")) {
+            var group = api.group(parts[1]).orElseThrow(() -> new IllegalArgumentException("no group " + parts[1]));
+            send(exchange, 201, InboxView.issue(group, jsonBody(exchange), api.peerId()));
+            return;
+        }
+        if (method.equals("POST") && parts.length == 5 && parts[0].equals("groups") && parts[2].equals("inbox")) {
+            var group = api.group(parts[1]).orElseThrow(() -> new IllegalArgumentException("no group " + parts[1]));
+            send(exchange, 202, InboxView.order(group, parts[3], parts[4], jsonBody(exchange)));
+            return;
+        }
+        if (method.equals("POST") && parts.length == 4 && parts[0].equals("groups") && parts[2].equals("command")
+                && parts[3].equals("order")) {
+            var group = api.group(parts[1]).orElseThrow(() -> new IllegalArgumentException("no group " + parts[1]));
+            send(exchange, 202, CommandView.order(group, jsonBody(exchange)));
             return;
         }
         if (method.equals("POST") && parts.length == 3 && parts[0].equals("groups") && parts[2].equals("files")) {

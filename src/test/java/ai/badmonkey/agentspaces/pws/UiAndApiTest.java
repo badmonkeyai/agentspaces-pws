@@ -22,6 +22,7 @@ import ai.badmonkey.agentspaces.api.space.Template;
 import ai.badmonkey.agentspaces.content.Content;
 import ai.badmonkey.agentspaces.harness.records.Activity;
 import ai.badmonkey.agentspaces.harness.records.Note;
+import ai.badmonkey.agentspaces.harness.records.Order;
 import ai.badmonkey.agentspaces.harness.records.Presence;
 import ai.badmonkey.agentspaces.harness.records.Reservation;
 import ai.badmonkey.agentspaces.harness.records.Result;
@@ -250,6 +251,26 @@ class UiAndApiTest {
                 assertThat(activity.path("spaces").get(0).path("latest").asText())
                         .as("the most recently written space first")
                         .isGreaterThanOrEqualTo(activity.path("spaces").get(1).path("latest").asText(""));
+                // The command center (pws-sfs-planner.md §3.11): the claim is a lock and the session's work, the
+                // reservation a lock, the review request in the backlog; Nudge writes a session order in the inbox.
+                JsonNode command = get("groups/" + key + "/command");
+                assertThat(command.path("pulse").path("locks").asInt()).isEqualTo(2);
+                assertThat(command.path("locks").toString()).contains("\"kind\":\"task\"").contains("\"kind\":\"file\"")
+                        .contains("Fix the upload retry");
+                assertThat(command.path("backlog").toString()).contains("Review the retry fix");
+                assertThat(command.path("wip").toString()).contains("\"session\":\"s-1\"");
+                HttpResponse<String> nudged = HTTP.send(HttpRequest.newBuilder(URI.create(url + "/pws/api/v1/groups/" + key
+                        + "/command/order")).header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"action\":\"nudge\",\"session\":\"s-1\"}")).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertThat(nudged.statusCode()).as(nudged.body()).isEqualTo(202);
+                await(() -> clientHome.space("inbox").readAll(Template.of(Order.class), 10).stream()
+                        .anyMatch(o -> o.action().equals(Order.NUDGE) && "s-1".equals(o.session())));
+                HttpResponse<String> bad = HTTP.send(HttpRequest.newBuilder(URI.create(url + "/pws/api/v1/groups/" + key
+                        + "/command/order")).header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"action\":\"cancel\",\"session\":\"s-1\"}")).build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertThat(bad.statusCode()).as("a request action is the inbox's, not the command center's").isEqualTo(400);
                 log.capture();
                 assertThat(get("groups/" + key + "/cards").isArray()).isTrue();
                 assertThat(get("groups/nope/spaces").path("error").asText()).contains("no group");

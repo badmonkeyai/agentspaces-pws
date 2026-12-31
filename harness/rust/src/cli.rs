@@ -25,6 +25,13 @@
 //! agentspaces token-file               where the command reads the token (`daemon token-file` too)
 //! agentspaces resident                 run the resident
 //! agentspaces usage [--days n]         what agents wrote to the group's spaces, by the hooks or by choice
+//! agentspaces ask <title> --criteria c [--brief b] [--kind answer|change] [--window 10m] [--from name]
+//!                                      issue a request to the group's inbox
+//! agentspaces inbox [--json]           the open requests and the latest answers
+//! agentspaces inbox cancel|extend|release|reopen|accept|reject <id> [--reason r] [--minutes n] [--from name]
+//!                                      an owner's action on a request, which a resident carries out
+//! agentspaces workers [enable <harness> [--repo dir]... [--max n] [--allow cmd]... | disable <harness>]
+//!                                      headless workers for the inbox's requests (off by default)
 //! agentspaces join-request [<pws-url>] --group <id>   ask a personal workspace to admit this resident
 //! agentspaces --version | help
 //! ```
@@ -62,6 +69,16 @@ pub const USAGE: &str = "usage:
   agentspaces codex install|uninstall|status [--dry-run]
                                        wire the Codex CLI to the resident: hooks, MCP server, skills
   agentspaces usage [--days n] [--json]   what agents wrote to the group's spaces: by the hooks, or by choice
+  agentspaces ask <title> --criteria c [--brief b] [--kind answer|change] [--window 10m] [--from name]
+                                       issue a request to the group: the harnesses bid, one works, another reviews
+  agentspaces inbox [--json]           the group's open requests and the latest answers in its outbox
+  agentspaces inbox cancel|extend|release|reopen|accept|reject <id> [--reason r] [--minutes n] [--from name]
+                                       act on a request: a resident carries the order out, and the inbox shows it
+  agentspaces workers [--json]         the headless workers: which harnesses run for the inbox, and what they do
+  agentspaces workers enable <harness> [--repo dir]... [--max n] [--allow cmd]...
+                                       let a harness bid on, work on and review the inbox's requests headless,
+                                       in the shared tree (the current directory by default)
+  agentspaces workers disable <harness>   stop starting its runs
   agentspaces token-file               print the token file the command reads for a loopback URL
   agentspaces resident                 run the resident: the fleet member hooks and the MCP server talk to
   agentspaces join-request [<pws-url>] --group <id> [--name n] [--note x] [--wait seconds]
@@ -158,6 +175,31 @@ pub async fn run(argv: &[String], env: &Env, io: &mut Io<'_>) -> i32 {
                 usage_table(client.usage(flag(rest, "--days")).await, io)
             }
         }
+        Some("ask") => {
+            let Some(title) = rest.first().filter(|t| !t.starts_with("--")) else { return usage(io, 2) };
+            let project = std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned());
+            let body = serde_json::json!({"title": title, "brief": flag(rest, "--brief"),
+                "acceptance": flag(rest, "--criteria"), "kind": flag(rest, "--kind"), "window": flag(rest, "--window"),
+                "from": flag(rest, "--from"), "project": project});
+            let client = HarnessClient::new(endpoint(env), Duration::from_secs(20));
+            print(client.ask(&body).await, io)
+        }
+        Some("inbox") if rest.first().is_some_and(|a| crate::records::Order::ACTIONS.contains(&a.as_str())) => {
+            let Some(id) = rest.get(1).filter(|t| !t.starts_with("--")) else { return usage(io, 2) };
+            let minutes = match flag(rest, "--minutes").map(|m| m.parse::<i32>()) {
+                None => 0,
+                Some(Ok(m)) => m,
+                Some(Err(_)) => return usage(io, 2),
+            };
+            let body = serde_json::json!({"reason": flag(rest, "--reason"), "minutes": minutes, "from": flag(rest, "--from")});
+            let client = HarnessClient::new(endpoint(env), Duration::from_secs(20));
+            print(client.order(id, &rest[0], &body).await, io)
+        }
+        Some("inbox") => {
+            let client = HarnessClient::new(endpoint(env), Duration::from_secs(20));
+            if rest.iter().any(|a| a == "--json") { print(client.inbox().await, io) } else { inbox_table(client.inbox().await, io) }
+        }
+        Some("workers") => workers(rest, env, io).await,
         Some("status") => daemon_status(rest.iter().any(|a| a == "--json"), env, io).await,
         Some("token-file") => {
             let _ = writeln!(io.out, "{}", endpoint(env).token_file);
@@ -207,6 +249,121 @@ fn print(answer: Answer, io: &mut Io<'_>) -> i32 {
             1
         }
     }
+}
+
+/// Every value of a repeated flag.
+fn flags(args: &[String], name: &str) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
+}
+
+/// `agentspaces workers`: lists the headless workers, or enables or disables one (srad/developer-tools/pws-inbox.md).
+/// The settings live in `<home>/workers.json`, which the resident reads on each tick.
+async fn workers(rest: &[String], env: &Env, io: &mut Io<'_>) -> i32 {
+    use crate::resident::workers::{self as w, HARNESSES};
+    let home = crate::config::home(env);
+    match rest.first().map(String::as_str) {
+        Some(verb @ ("enable" | "disable")) => {
+            let Some(harness) = rest.get(1).filter(|h| HARNESSES.contains(&h.as_str())) else {
+                let _ = writeln!(io.err, "agentspaces: name a harness: {}", HARNESSES.join(", "));
+                return 2;
+            };
+            let mut config = w::read_config(&home);
+            let worker = config.harnesses.entry(harness.clone()).or_default();
+            worker.enabled = verb == "enable";
+            if verb == "enable" {
+                let mut repos = flags(rest, "--repo");
+                if repos.is_empty() && worker.repos.is_empty() {
+                    repos.push(std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default());
+                }
+                for r in repos {
+                    let full = std::fs::canonicalize(&r).map(|p| p.display().to_string()).unwrap_or(r);
+                    if !worker.repos.contains(&full) {
+                        worker.repos.push(full);
+                    }
+                }
+                if let Some(max) = flag(rest, "--max").and_then(|m| m.parse::<usize>().ok()) {
+                    worker.max = max.clamp(1, 4);
+                }
+                for a in flags(rest, "--allow") {
+                    if !worker.allow.contains(&a) {
+                        worker.allow.push(a);
+                    }
+                }
+                if worker.max == 0 {
+                    worker.max = 1;
+                }
+            }
+            if let Err(e) = w::write_config(&home, &config) {
+                let _ = writeln!(io.err, "agentspaces: could not write {}: {e}", home.join(w::FILE).display());
+                return 1;
+            }
+            let worker = &config.harnesses[harness];
+            let _ = writeln!(io.out, "{harness} worker {}: repos {}; at most {} at a time; allowed commands: {}",
+                if worker.enabled { "on" } else { "off" }, worker.repos.join(", "), worker.max,
+                if worker.allow.is_empty() { "read-only git".into() } else { format!("read-only git, {}", worker.allow.join(", ")) });
+            0
+        }
+        _ => {
+            let client = HarnessClient::new(endpoint(env), Duration::from_secs(10));
+            let answer = client.workers().await;
+            if rest.iter().any(|a| a == "--json") {
+                return print(answer, io);
+            }
+            let body = match answer {
+                Answer::Ok { body, .. } => body.unwrap_or(Value::Null),
+                Answer::Err { .. } => json!({"workers": w::read_config(&home).harnesses.iter().map(|(h, x)| json!({
+                    "harness": h, "enabled": x.enabled, "repos": x.repos, "max": x.max, "running": 0, "runsToday": 0}))
+                    .collect::<Vec<_>>()}),
+            };
+            let list = body["workers"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                let _ = writeln!(io.out, "No headless workers. Enable one with agentspaces workers enable <harness>.");
+                return 0;
+            }
+            for x in list {
+                let _ = writeln!(io.out, "{:<12} {:<4} running {}  runs today {}  {}", x["harness"].as_str().unwrap_or(""),
+                    if x["enabled"] == true { "on" } else { "off" }, x["running"], x["runsToday"],
+                    x["repos"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default());
+            }
+            0
+        }
+    }
+}
+
+/// `agentspaces inbox`: one line per open request, then one per answer, newest first.
+fn inbox_table(answer: Answer, io: &mut Io<'_>) -> i32 {
+    let body = match answer {
+        Answer::Ok { body, .. } => body.unwrap_or(Value::Null),
+        Answer::Err { error, .. } => {
+            let _ = writeln!(io.err, "agentspaces: {error}");
+            return 1;
+        }
+    };
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let requests = body["requests"].as_array().cloned().unwrap_or_default();
+    let responses = body["responses"].as_array().cloned().unwrap_or_default();
+    if requests.is_empty() && responses.is_empty() {
+        let _ = writeln!(io.out, "The inbox is empty. Issue a request with agentspaces ask, or from the PWS Inbox page.");
+        return 0;
+    }
+    if !requests.is_empty() {
+        let _ = writeln!(io.out, "open requests");
+        for r in &requests {
+            let _ = writeln!(io.out, "  {:<10} {:<2} bids  {}  ({})", s(&r["state"]),
+                r["bids"].as_array().map_or(0, Vec::len), s(&r["title"]), s(&r["id"]));
+        }
+    }
+    if !responses.is_empty() {
+        let _ = writeln!(io.out, "answers");
+        for r in &responses {
+            let _ = writeln!(io.out, "  {:<10} {}  by {}  ({})", s(&r["state"]), s(&r["title"]), s(&r["by"]), s(&r["request"]));
+            if let Some(text) = r["answer"].as_str() {
+                let first: String = text.lines().next().unwrap_or("").chars().take(160).collect();
+                let _ = writeln!(io.out, "             {first}");
+            }
+        }
+    }
+    0
 }
 
 async fn daemon_status(as_json: bool, env: &Env, io: &mut Io<'_>) -> i32 {
@@ -474,10 +631,10 @@ fn antigravity(rest: &[String], env: &Env, io: &mut Io<'_>) -> i32 {
     if rest.iter().skip(1).any(|a| a != "--dry-run") { return usage(io, 2); }
     let home = crate::config::home(env);
     let result = match rest.first().map(String::as_str) {
-        Some("install") => agentspaces_antigravity::setup::install(&home,dry,&mut crate::antigravity::command),
+        Some("install") => agentspaces_antigravity::setup::install(&home,&crate::config::binary(env),dry,&mut crate::antigravity::command),
         Some("uninstall") => agentspaces_antigravity::setup::uninstall(&home,dry,&mut crate::antigravity::command),
         Some("status") => {
-            for line in agentspaces_antigravity::setup::status(&home) {let _ = writeln!(io.out,"{line}");}
+            for line in agentspaces_antigravity::setup::status(&home,&crate::config::binary(env)) {let _ = writeln!(io.out,"{line}");}
             match crate::antigravity::command(&["--version".into()]) {
                 Ok(version) => {let _ = writeln!(io.out,"Antigravity CLI: {}",version.trim());}
                 Err(e) => {let _ = writeln!(io.err,"{e}");return 1;}
